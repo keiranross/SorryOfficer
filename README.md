@@ -80,9 +80,11 @@ in viDuty.
 The game has few police cars on the road. Sorry Officer! keeps up to
 `extra_patrols` more driving around near you: a police car with one officer,
 put on a road out of sight and left to drive around like any other car. Each
-one belongs to the police of the area it appears in, with that agency's car,
-livery and officers: Vice City, Vice Beach, Vice-Dale, Hamlet, Key Lento,
-Capri, Ambrosia, Port Gellhorn or one of the county sheriffs. One that falls
+one belongs to the police of the area it appears in, with that agency's
+officers and the same cars the game itself sends there, down to the livery:
+Vice Beach, Capri and Vice City Buffalos, Hamlet and Port Gellhorn Staniers,
+Key Lento and Ambrosia Lowlines, sheriffs' Bison pickups and Landstalkers, and
+so on. One that falls
 far behind is let go and a new one comes in somewhere near you. One that stands
 still too long is set driving again, then sent away once you can't see it. No
 new patrols are made while you're wanted, on a mission or on duty in viDuty.
