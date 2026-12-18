@@ -1409,6 +1409,13 @@ local making: Making? = nil
 local spawn_wait = 0
 local no_spawn: string? = nil -- why patrols can't be made here, once known
 local ped_kind: number? = nil -- the entity type that lists people (found by trying)
+-- Cars made for a patrol whose officer never came: sent away once you can't see
+-- them, like retired patrols (2026-12-18 player report: empty police cars left
+-- in the street, engines running). After OFFICER_MISSES_MAX such patrols in a
+-- row no more are made: this VISE can't make people here.
+local left_cars: { [string]: boolean } = {}
+local officer_misses = 0
+local OFFICER_MISSES_MAX = 3
 
 local function let_go(car: string, why: string)
 	local officer = ours[car]
@@ -1438,7 +1445,7 @@ local function retire(car: string, why: string)
 	ours[car], still[car], nudged[car] = nil, nil, nil
 	log("patrol retired: " .. why)
 end
-local function send_away(me: string, car: string, officer: string)
+local function send_away(me: string, car: string, officer: string?)
 	local x, y, z = position(car)
 	local mx, my = position(me)
 	if x == nil or mx == nil then
@@ -1451,10 +1458,17 @@ local function send_away(me: string, car: string, officer: string)
 	end
 	local tx, ty = (x :: number) + dx / d * SEND_AWAY_M, (y :: number) + dy / d * SEND_AWAY_M
 	call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", car, tx, ty, z, false, false, false, 0.0)
-	local ok_in, inside = call("PED::IS_PED_IN_VEHICLE", "h,h,b->b", officer, car, false)
-	if valid(officer) and not (ok_in and inside == true) then
-		call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", officer, tx + 3, ty, z, false, false, false, 0.0)
+	if officer ~= nil and valid(officer) then
+		local ok_in, inside = call("PED::IS_PED_IN_VEHICLE", "h,h,b->b", officer, car, false)
+		if not (ok_in and inside == true) then
+			call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", officer, tx + 3, ty, z, false, false, false, 0.0)
+		end
 	end
+end
+
+-- Out of view (or far): sent away.
+local function out_of_sight(car: string, me: string): boolean
+	return distance(car, me) > LET_GO_M or (distance(car, me) > 40 and not entity_on_screen(car))
 end
 
 local function count_ours(): number
@@ -1468,10 +1482,24 @@ end
 local function give_up(why: string)
 	log("patrol not made: " .. why)
 	if making ~= nil then
+		local car = making.car
+		if car ~= nil and valid(car) then
+			left_cars[car] = true -- no officer in it: sent away once out of sight
+		end
 		call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", making.ride.car)
 		call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", making.model)
 	end
 	making = nil
+end
+
+-- The officer of the patrol being made never came.
+local function officer_missed(why: string)
+	officer_misses += 1
+	give_up(why)
+	if officer_misses >= OFFICER_MISSES_MAX then
+		no_spawn = string.format("no officer came for %d patrols in a row", officer_misses)
+		log("no more patrols: " .. (no_spawn :: string))
+	end
 end
 
 -- One step of making a patrol a poll, and letting far ones go.
@@ -1485,10 +1513,19 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 	for car, officer in retiring do
 		if not valid(car) then
 			retiring[car] = nil
-		elseif distance(car, me) > LET_GO_M or (distance(car, me) > 40 and not entity_on_screen(car)) then
+		elseif out_of_sight(car, me) then
 			retiring[car] = nil
 			send_away(me, car, officer)
 			log("retired patrol sent away")
+		end
+	end
+	for car in left_cars do
+		if not valid(car) then
+			left_cars[car] = nil
+		elseif out_of_sight(car, me) then
+			left_cars[car] = nil
+			send_away(me, car, nil)
+			log("empty patrol car sent away")
 		end
 	end
 	for car, officer in ours do
@@ -1600,11 +1637,15 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 			return
 		end
 		if not m.asked then
-			m.asked = true
-			local ok = call("VISE::_CREATE_PED", "u64,v3,f32->i32", m.model, m.x + math.cos(m.h) * 2.5, m.y + math.sin(m.h) * 2.5, m.z, m.h)
+			-- 1 = taken; 0 = not now (asked again next poll); else refused.
+			local ok, r = call("VISE::_CREATE_PED", "u64,v3,f32->i32", m.model, m.x + math.cos(m.h) * 2.5, m.y + math.sin(m.h) * 2.5, m.z, m.h)
 			if not ok then
 				no_spawn = "this VISE has no VISE::_CREATE_PED"
 				give_up(no_spawn :: string)
+			elseif r == 1 then
+				m.asked, m.polls = true, 0
+			elseif r ~= 0 or m.polls > MAKE_POLLS then
+				officer_missed("VISE didn't make the officer (" .. tostring(r) .. ")")
 			end
 			return
 		end
@@ -1624,13 +1665,14 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 					call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", m.model)
 					ours[car] = ped
 					making = nil
+					officer_misses = 0
 					log(string.format("patrol on the road %.0f m from you (%d of %d)", distance(car, me), count_ours(), PATROLS))
 					return
 				end
 			end
 		end
 		if m.polls > MAKE_POLLS then
-			give_up("the officer didn't appear")
+			officer_missed("the officer didn't appear")
 		end
 	end
 end
