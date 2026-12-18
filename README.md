@@ -78,12 +78,15 @@ in viDuty.
 ## Extra patrols
 
 The game has few police cars on the road. Sorry Officer! keeps up to
-`extra_patrols` more driving around near you: a police cruiser with one
-officer, put on a road out of sight and left to drive around like any other
-car. One that falls far behind is let go and the game clears it like any car,
-and a new one comes in somewhere near you. No new patrols are made while you're
-wanted or on duty in viDuty. Set `extra_patrols = 0` for only the game's own
-police.
+`extra_patrols` more driving around near you: a police car with one officer,
+put on a road out of sight and left to drive around like any other car. Each
+one belongs to the police of the area it appears in, with that agency's car,
+livery and officers: Vice City, Vice Beach, Vice-Dale, Hamlet, Key Lento,
+Capri, Ambrosia, Port Gellhorn or one of the county sheriffs. One that falls
+far behind is let go and a new one comes in somewhere near you. One that stands
+still too long is set driving again, then sent away once you can't see it. No
+new patrols are made while you're wanted, on a mission or on duty in viDuty.
+Set `extra_patrols = 0` for only the game's own police.
 
 ## Other drivers
 
