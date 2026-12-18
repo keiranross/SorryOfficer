@@ -824,6 +824,20 @@ type Ride = { car: string, preset: number, look: { number }? }
 type Agency = { name: string, car: string, preset: number, officers: { string }, look: { number }?, cars: { Ride }?, x: number, y: number }
 -- Police presets of each model (the law check passes, 2026-12-18 look_law_probe).
 local BUFFALO_PRESET, BISON_PRESET, LANDSTALKER_PRESET = 0x84F29776, 0x272B583F, 0x82D4A58C
+-- A car that gets an area's look is first given a CIVILIAN preset of its model, not the
+-- police one (2026-12-18 player report: patrol cars always black). A police preset puts
+-- the car on the model's police mod kit, which takes no paint: the look's paint never went
+-- on and the car kept the kit's black. On the civilian kit every item of the game's own car
+-- goes on, paint and lightbar included, and the lights work (seen live in each area's look);
+-- the game's law check stays false, which Sorry Officer doesn't need for its own cars.
+local CIVILIAN_PRESET: { [string]: number } = {
+	[string.upper(BUFFALO)] = 0xF47867E5,
+	[string.upper(STANIER)] = 0x228A1F1A,
+	[string.upper(LOWLINE)] = 0x06540D01,
+	[string.upper(MONTAGNE)] = 0x6FCF6F64,
+	[string.upper(BISON)] = 0x11597203,
+	[string.upper(LANDSTALKER)] = 0x0E744229,
+}
 local VB_OFFICERS = { "0x0BAF7D0D002F6FFE", "0x104FC936332E200B" } -- Vice Beach's (Vice City's own are on bikes)
 local AGENCIES: { [string]: Agency } = {
 	vcpd = { name = "Vice City", car = LOWLINE, preset = 0xA8CE1EF9, officers = VB_OFFICERS, cars = { { car = BUFFALO, preset = BUFFALO_PRESET, look = VC_LOOK_1 }, { car = MONTAGNE, preset = 0x38332F67, look = VC_LOOK_2 } }, x = -672, y = -386 },
@@ -1612,7 +1626,11 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 		for car in near_models(VEHICLES, m.x, m.y, m.z, m.car_set) do
 			if not m.before[car] then
 				m.car = car
-				call("VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH", "h,u32->", car, m.ride.preset)
+				local preset = m.ride.preset
+				if m.ride.look ~= nil then
+					preset = CIVILIAN_PRESET[string.upper(m.ride.car)] or preset
+				end
+				call("VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH", "h,u32->", car, preset)
 				if m.ride.look ~= nil then
 					start_look(car, m.ride.look :: { number })
 				end
