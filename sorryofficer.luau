@@ -125,9 +125,99 @@ local VEHICLES = 2 -- _GET_ENTITIES_NEAR_POINT: vehicles
 local POLICE_CLASS = 18
 local RED_FINE = 200
 -- Extra patrols (the way viDuty's backup units are made, live since 2026-12-11).
-local PATROL_CAR = "0xBF0A70C52349C98F" -- the game's police cruiser (stanierg2)
-local PATROL_PRESET = 0x2CA274DE -- its police look
-local OFFICERS = { "0x14D45C85EF35F23E", "0xCD6DE0990EEE91C2" } -- the game's dispatch police
+-- Each patrol is the police of the area its road is in (2026-12-18 user: Hamlet's
+-- cars turned up everywhere): the game's map of police areas
+-- (LAW::_GET_JURISDICTION_AT_COORDS), the agency's car, its livery (a game preset)
+-- and its street officers. From viDuty's agencies.luau, where each was seen live.
+local STANIER = "0xBF0A70C52349C98F" -- stanierg2
+local LOWLINE = "0xE72C86983FEF4C16" -- lowline
+local MONTAGNE = "0xAB8A9425D879B1C4" -- montagne, an SUV
+-- Key Lento's white car isn't a preset: the game's own car's mod items (slot, item, ...),
+-- put on after the preset.
+local KL_LOOK = {
+	0xD418625E, 0x07A3F7C0, 0x02C719AD, 0x1A0723F2, 0x03BC4FB4, 0x31CA7EF5, 0x05271C29, 0x3FEE5791,
+	0x07A2ACF0, 0xE3CE7611, 0x07BE9004, 0xD68406E6, 0x07FD5385, 0x86DC1A2A, 0x0C11AE5A, 0xB0CE883C,
+	0x0D18AAB9, 0xFA62E35F, 0x0DE015EA, 0xDF75618D, 0x10D5FCF9, 0x708876EB, 0x1324C9DA, 0xEAB2BA57,
+	0x142F3ECC, 0x5131CA5F, 0x1466F110, 0x951D9C0C, 0x17937B6A, 0xC2864E17, 0x18EC47FB, 0x3A5E7F0C,
+	0x1E07A7C7, 0xF80F7138, 0x1FD596CB, 0x6FDFBF3F, 0x20DF7F59, 0x670F8D4C, 0x216993EA, 0x7CE5ED10,
+	0x228A800E, 0x18B078D1, 0x24CA341C, 0x3BB5C845, 0x25A87527, 0x415E8319, 0x287B46B3, 0xF8273C61,
+	0x2964C66A, 0x7E6C0562, 0x2A8F6816, 0x0EAC3BE5, 0x2AA9244F, 0x683F9392, 0x2B81A780, 0x05F50F71,
+	0x2D2757FB, 0x8C8BC67F, 0x2FBB0D9A, 0xB2BFA7A8, 0x312AAB15, 0xDE6C6DB6, 0x3140AEBB, 0x172CC303,
+	0x32A87BF6, 0x0D8A2752, 0x33AA7C14, 0x02D41A6B, 0x341C88CA, 0xC90F0651, 0x34396D26, 0xBC61F4C6,
+	0x357978A1, 0x13DFA405, 0x35C7E31D, 0xC59A03AB, 0x36CEDDE9, 0xD10FED8F, 0x3932473B, 0x02BEEEEE,
+	0x39D5E253, 0x9BEE0758, 0x3B15E7E2, 0xB7EC0DD7, 0x3C1EC8FF, 0xCF38E03F, 0x3D40B0E3, 0x7062DED2,
+	0x3DAFD9EE, 0x105DBED7, 0x3E6B7CF0, 0xD2F9D6BD, 0x3FF7D4B1, 0x156E2DA0, 0x40665BB5, 0x5AA7D621,
+	0x40C38113, 0x83F17461, 0x40F88895, 0xF1CF0D89, 0x41504F3F, 0x19E54102, 0x41842DC9, 0x9CCD770E,
+	0x41B9EDE0, 0x67D53B08, 0x41D16C7E, 0x68BC3B8F, 0x4B9516FD, 0x5DBE22D4, 0x4FD7AD01, 0x1771567A,
+	0x52A6543A, 0x2A5CA4F2, 0x53A49CE6, 0xB8A8476E, 0x5421DE2E, 0xCBA0E700, 0x562E47CD, 0x9F3E274A,
+	0x568C4DC1, 0xE07E9B46, 0x578961CD, 0x6EA87D37, 0x578DE5E6, 0xFB968D63, 0x59682587, 0xF95B2EB3,
+	0x59F17AF5, 0xF3DD47EF, 0x5A3D8325, 0xF124D5AA, 0x5C667635, 0x6E48E7FB, 0x5D7B0C1C, 0x6CD224D5,
+	0x5DEA4CAC, 0xBBDE1E93, 0x5FBD8E4D, 0x9F2E474B, 0x610A5726, 0x39C92275, 0x624C7A83, 0xD2A86560,
+	0x632B6F33, 0x80A306CF, 0x635872AA, 0x6F5E90CB, 0x673756C7, 0xDC4AC3FF, 0x6B020859, 0x674D1AA8,
+	0x6BB95519, 0xE98F6CA0, 0x6DE8311A, 0x547568B0, 0x6E24E5B7, 0x4FD248B1, 0x6F642B5A, 0xB5B05FD4,
+	0x7057084C, 0xEB30AAFB, 0x72C8FC3A, 0x4F1B49CC, 0x737522EC, 0x1C06D296, 0x73CEB82F, 0xFDDE2F44,
+	0x75139CD6, 0x3D6B5B2B, 0x75939B79, 0xF3228B66, 0x76694229, 0x46564C08, 0x76EA25FC, 0xBCF151CD,
+	0x77246EEA, 0xD238666F, 0x77EB1976, 0xA47C7007, 0x7CBF2DCE, 0x42F9FBFD, 0x7EB78BC5, 0x97452B3F,
+	0x7F520968, 0xC3A8A3FB, 0x805D8F10, 0xFEC0D8CA, 0x814A6407, 0x615DD057, 0x815F9AAD, 0x24D289D8,
+	0x838441F1, 0x9AEAD1E9, 0x85BCBEED, 0xF20D3E14, 0x85BE39BE, 0x56544852, 0x88084838, 0x2A99048E,
+	0x892F1B11, 0x89F1A5A2, 0x89FF4ACF, 0x5497BF7D, 0x8A28644C, 0xBAE6A806, 0x8A2D1486, 0x2798DA69,
+	0x8AC08784, 0x9D6D6B4C, 0x8BE1DC83, 0xB652A0BB, 0x8C570222, 0x3A402C7E, 0x8DE64860, 0xA86B1720,
+	0x8ECA95B0, 0x876F6D18, 0x96853611, 0x5EFDCEED, 0x96E85435, 0x785D7AF9, 0x9E63D3EB, 0x5B57D780,
+	0x9F20AA3F, 0x09AD1256, 0x9FF02482, 0x866734BD, 0xA008B82C, 0x19F49B7B, 0xA00E9BB6, 0xFFE8F2C5,
+	0xA0E3AB7F, 0xA8864ED1, 0xA239AC32, 0x56DFECD0, 0xA352D2D2, 0x232BE68A, 0xA3F3538A, 0x454727A6,
+	0xA4148D12, 0x81C0C69B, 0xA4A1D57E, 0x4B253772, 0xA6C3459D, 0xC7962957, 0xAACA74E4, 0xD114C808,
+	0xAACE9DA3, 0x89F88AB3, 0xAB14FFE1, 0x4BE56A14, 0xACE68306, 0xBE2AB100, 0xAD04B881, 0x8F6C99F0,
+	0xB3749B39, 0x9DBF0777, 0xB4E0AA5F, 0x80DEA2CE, 0xC22B0BD3, 0xFB76CEB1, 0xC98DBEA6, 0x9B0D2C20,
+	0xCDAC6FC5, 0x0180C1FB, 0xCE34FE6B, 0x78A686BB, 0xCEC314C1, 0xE07DBDEE, 0xD0A80A29, 0x70BA620A,
+	0xD24D2E65, 0x66579EB2, 0xD489479D, 0xFC702453, 0xD628C6AD, 0x009A9996, 0xDA607094, 0xC387ADFC,
+	0xDB0D6047, 0x79BD3C46, 0xDD9E4400, 0xF33FD98E, 0xDDF53267, 0xFDC9D78A, 0xDE13880B, 0xA2F413D8,
+	0xE2F7859B, 0xFB34BC59, 0xE68E11F7, 0x0D4B6F95, 0xE74062BD, 0xD8F61C7F, 0xF225A922, 0xEF330996,
+	0xF50312CD, 0x5ECF4C3F, 0xF8451DD4, 0x4B52FC69, 0xF9391309, 0x9F2C2BE3, 0xFAD87EE4, 0x99F16C5D,
+	0xFD903EB7, 0x74151025, 0xFDB508CB, 0x07446F7B,
+}
+type Agency = { name: string, car: string, preset: number, officers: { string }, look: { number }?, x: number, y: number }
+local VB_OFFICERS = { "0x0BAF7D0D002F6FFE", "0x104FC936332E200B" } -- Vice Beach's (Vice City's own are on bikes)
+local AGENCIES: { [string]: Agency } = {
+	vcpd = { name = "Vice City", car = LOWLINE, preset = 0xA8CE1EF9, officers = VB_OFFICERS, x = -672, y = -386 },
+	vbpd = { name = "Vice Beach", car = STANIER, preset = 0xD75192A7, officers = VB_OFFICERS, x = 1314, y = 1184 },
+	vdpd = { name = "Vice-Dale", car = MONTAGNE, preset = 0x38332F67, officers = VB_OFFICERS, x = -2661, y = -1763 },
+	hapd = { name = "Hamlet", car = STANIER, preset = 0x2CA274DE, officers = { "0xEAF0F93068C22048", "0x2B13D818F3E5E50D" }, x = -2761, y = -3272 },
+	capd = { name = "Capri", car = STANIER, preset = 0xD75192A7, officers = { "0x2E713F3A837DDE71", "0xED75019EC9F6E151" }, x = -6982, y = 262 },
+	klpd = { name = "Key Lento", car = MONTAGNE, preset = 0x6FCF6F64, officers = { "0x22E42094ED6623D4", "0x771F3F79D38015C0" }, look = KL_LOOK, x = -2601, y = -6309 },
+	abpd = { name = "Ambrosia", car = LOWLINE, preset = 0xA8CE1EF9, officers = { "0xB6CC503E51E60839", "0x5EAA8DB4E0D4C9EB" }, x = -2827, y = 3875 },
+	pgpd = { name = "Port Gellhorn", car = STANIER, preset = 0xD75192A7, officers = { "0x9A48388B0AD1E29F", "0x420981563ABB7F00" }, x = -6492, y = 3933 },
+	kcso = { name = "Kelly County", car = STANIER, preset = 0x7F8AE636, officers = { "0x5F3CE8B799B5FDBD", "0x3B070EE77EACCE7E" }, x = -5306, y = -3856 },
+	lcso = { name = "Leonard County", car = MONTAGNE, preset = 0x9C9F68DE, officers = { "0x95B5EA049863CC93", "0xC3710A826B814AD4" }, x = -5999, y = 3079 },
+	lxso = { name = "Lummox County", car = STANIER, preset = 0x8BDE041C, officers = { "0x59D92C7037B22B6B", "0x04A809E3AC04CBC5" }, x = -1348, y = 4285 },
+	mcso = { name = "Mariana County", car = STANIER, preset = 0x7F8AE636, officers = { "0xFCD7E3A6DE7A1CA3", "0xD76B8C486AFE330F" }, x = -4335, y = 6947 },
+}
+local AREAS: { [number]: { key: string } } = {
+	[0x53D45990] = { key = "vcpd" }, -- Vice City
+	[0xDB11C23A] = { key = "vbpd" }, -- Vice Beach
+	[0x47BB00B2] = { key = "vbpd" }, -- Vice Beach, north
+	[0x9AAAA694] = { key = "vbpd" }, -- the island south of Vice Beach
+	[0xDAD12E19] = { key = "vdpd" }, -- around Vice City
+	[0xDA5E32BB] = { key = "vdpd" }, -- the airport side
+	[0x57F0D646] = { key = "hapd" }, -- Hamlet
+	[0x8DFE5035] = { key = "hapd" }, -- east of Hamlet
+	[0x439D2706] = { key = "klpd" }, -- Key Lento
+	[0x73D3DF94] = { key = "abpd" }, -- Ambrosia
+	[0x93F4EB89] = { key = "pgpd" }, -- Port Gellhorn
+	[0x14B57221] = { key = "capd" }, -- Capri
+	[0x0812EE80] = { key = "kcso" }, -- the south-west
+	[0x821D7253] = { key = "kcso" }, -- a town in it
+	[0x95A35AF4] = { key = "kcso" }, -- its far south-west
+	[0x78A5CFCD] = { key = "lcso" }, -- the west
+	[0x593A247C] = { key = "lcso" },
+	[0x4D3B385A] = { key = "lcso" },
+	[0x4F04612E] = { key = "lcso" },
+	[0x3241908D] = { key = "lxso" }, -- north of Vice City
+	[0x85B035DD] = { key = "lxso" }, -- a town in it
+	[0x1D77E76C] = { key = "lxso" }, -- a town on its coast
+	[0x6ECDB4D4] = { key = "mcso" }, -- the north
+	[0xC327C530] = { key = "mcso" },
+	[0xFF5B0FFF] = { key = "mcso" },
+}
 local SPAWN_MIN_M, SPAWN_MAX_M = 140.0, 230.0 -- a new patrol's road, this far from you
 local LET_GO_M = 420.0 -- a patrol this far away is let go
 local SPAWN_EVERY_S = 4.0 -- at most one new patrol this often
@@ -595,13 +685,77 @@ local function near_models(kind: number, x: number, y: number, z: number, models
 	return found
 end
 
-local CAR_SET = { [string.upper(PATROL_CAR)] = true }
 local OFFICER_SET: { [string]: boolean } = {}
-for _, m in OFFICERS do
-	OFFICER_SET[string.upper(m)] = true
+for _, a in AGENCIES do
+	for _, m in a.officers do
+		OFFICER_SET[string.upper(m)] = true
+	end
+end
+
+-- The agency whose area a point is in: the game's map, else the nearest centre.
+local function agency_at(x: number, y: number, z: number): (Agency, string)
+	local ok, id = call("LAW::_GET_JURISDICTION_AT_COORDS", "v3->u32", x, y, z)
+	local area = if ok and type(id) == "number" then AREAS[id] else nil
+	if area ~= nil and AGENCIES[area.key] ~= nil then
+		return AGENCIES[area.key], "its area"
+	end
+	local best, best_d = AGENCIES.vcpd, math.huge
+	for _, a in AGENCIES do
+		local d = (a.x - x) ^ 2 + (a.y - y) ^ 2
+		if d < best_d then
+			best, best_d = a, d
+		end
+	end
+	return best, string.format("nearest (area %s)", if ok then string.format("%08X", id or 0) else "?")
+end
+
+-- A look's mod items go on FIT_PER_POLL a poll, then each is read back and the
+-- missing ones put on again (as viDuty's Util.fit_look).
+local READ_ITEM, ADD_ITEM = "VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE", "VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE"
+local PAINT1_SLOT, FIT_PER_POLL = 0xFDB508CB, 40
+local fitting: { [string]: { look: { number }, i: number, pass: number, missed: number } } = {}
+local function start_look(car: string, look: { number })
+	local ok, paint = call(READ_ITEM, "h,u32->u32", car, PAINT1_SLOT)
+	if not ok or type(paint) ~= "number" or paint == 0 or paint == 0xFFFFFFFF then
+		log("patrol car's paint didn't read back: its look is left off")
+		return
+	end
+	fitting[car] = { look = look, i = 1, pass = 1, missed = 0 }
+end
+local function fit_looks()
+	for car, f in fitting do
+		if not valid(car) then
+			fitting[car] = nil
+			continue
+		end
+		local n = #f.look // 2
+		local last = math.min(n, f.i + FIT_PER_POLL - 1)
+		for k = f.i, last do
+			local slot, item = f.look[k * 2 - 1], f.look[k * 2]
+			if f.pass == 1 then
+				call(ADD_ITEM, "h,u32,b->", car, item, false)
+			else
+				local ok, got = call(READ_ITEM, "h,u32->u32", car, slot)
+				if not (ok and got == item) then
+					call(ADD_ITEM, "h,u32,b->", car, item, false)
+					f.missed += 1
+				end
+			end
+		end
+		f.i = last + 1
+		if f.i > n then
+			if f.pass == 1 then
+				f.pass, f.i = 2, 1
+			else
+				fitting[car] = nil
+				log(string.format("patrol car's look on: %d items (%d put on twice)", n, f.missed))
+			end
+		end
+	end
 end
 
 type Making = { step: string, polls: number, x: number, y: number, z: number, h: number, model: string,
+	agency: Agency, car_set: { [string]: boolean },
 	before: { [string]: string }, car: string?, asked: boolean }
 local making: Making? = nil
 local spawn_wait = 0
@@ -666,7 +820,7 @@ end
 local function give_up(why: string)
 	log("patrol not made: " .. why)
 	if making ~= nil then
-		call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", PATROL_CAR)
+		call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", making.agency.car)
 		call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", making.model)
 	end
 	making = nil
@@ -678,6 +832,7 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 	if px == nil then
 		return
 	end
+	fit_looks()
 	-- Retired patrols leave once you can't see them.
 	for car, officer in retiring do
 		if not valid(car) then
@@ -739,20 +894,22 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 		if point_on_screen(x :: number, y :: number, (z :: number) + 1.0) then
 			return -- you'd see it appear: another try later (2026-12-17 player report)
 		end
-		local model = OFFICERS[math.random(#OFFICERS)]
-		call("STREAMING::REQUEST_MODEL", "u64->", PATROL_CAR)
+		local ag, how = agency_at(x :: number, y :: number, z :: number)
+		local model = ag.officers[math.random(#ag.officers)]
+		log(string.format("new patrol: %s police (%s)", ag.name, how))
+		call("STREAMING::REQUEST_MODEL", "u64->", ag.car)
 		call("STREAMING::REQUEST_MODEL", "u64->", model)
 		making = { step = "load", polls = 0, x = x :: number, y = y :: number, z = (z :: number) + 0.5, h = h :: number,
-			model = model, before = {}, car = nil, asked = false }
+			model = model, agency = ag, car_set = { [string.upper(ag.car)] = true }, before = {}, car = nil, asked = false }
 		return
 	end
 	m.polls += 1
 	if m.step == "load" then
-		local ok_c, car_ok = call("STREAMING::HAS_MODEL_LOADED", "u64->b", PATROL_CAR)
+		local ok_c, car_ok = call("STREAMING::HAS_MODEL_LOADED", "u64->b", m.agency.car)
 		local ok_p, ped_ok = call("STREAMING::HAS_MODEL_LOADED", "u64->b", m.model)
 		if ok_c and car_ok == true and ok_p and ped_ok == true then
-			m.before = near_models(VEHICLES, m.x, m.y, m.z, CAR_SET)
-			local ok, r = call("VISE::_CREATE_VEHICLE", "u64,v3,f32->i32", PATROL_CAR, m.x, m.y, m.z, m.h)
+			m.before = near_models(VEHICLES, m.x, m.y, m.z, m.car_set)
+			local ok, r = call("VISE::_CREATE_VEHICLE", "u64,v3,f32->i32", m.agency.car, m.x, m.y, m.z, m.h)
 			if not ok then
 				no_spawn = "this VISE has no VISE::_CREATE_VEHICLE"
 				give_up(no_spawn :: string)
@@ -765,10 +922,13 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 			give_up("the models didn't load")
 		end
 	elseif m.step == "car" then
-		for car in near_models(VEHICLES, m.x, m.y, m.z, CAR_SET) do
+		for car in near_models(VEHICLES, m.x, m.y, m.z, m.car_set) do
 			if not m.before[car] then
 				m.car = car
-				call("VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH", "h,u32->", car, PATROL_PRESET)
+				call("VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH", "h,u32->", car, m.agency.preset)
+				if m.agency.look ~= nil then
+					start_look(car, m.agency.look :: { number })
+				end
 				call("VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", car, true, true, false)
 				m.before = {}
 				for _, kind in (if ped_kind ~= nil then { ped_kind } else { 1, 2, 3 }) do
@@ -810,7 +970,7 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 					call("ENTITY::SET_ENTITY_ALPHA", "h,i32,b->", ped, 255, false)
 					call("PED::SET_PED_INTO_VEHICLE", "h,h,i32->", ped, car, -1)
 					call("TASK::TASK_VEHICLE_DRIVE_WANDER", "h,h,f32,u32,b->", ped, car, WANDER_V, WANDER_FLAGS, false)
-					call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", PATROL_CAR)
+					call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", m.agency.car)
 					call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", "u64->", m.model)
 					ours[car] = ped
 					making = nil
