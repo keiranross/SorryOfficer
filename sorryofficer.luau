@@ -100,7 +100,7 @@ local POLL_S = 0.25
 local SPEED_HOLD_S = 2.0 -- speeding this long counts
 local RED_NEAR_M = 35.0 -- cars this near are watched for a red light
 local RED_SAME_DEG = 30.0 -- a waiting car within this of your heading goes your way
-local RED_PASS_M = 12.0 -- this far past a waiting car's front: you went through
+local RED_PASS_M = 12.0 -- this far past a waiting car's middle: you went through (3 caught right turns on red)
 local RED_SIDE_M = 8.0 -- within this of its line (the lanes beside it)
 local RED_MIN_V = 5.0 -- going at least this fast
 local PENDING_S = 25.0 -- a police car that saw you waits this long for you to pass it
@@ -132,6 +132,17 @@ local SPAWN_MIN_M, SPAWN_MAX_M = 140.0, 230.0 -- a new patrol's road, this far f
 local LET_GO_M = 420.0 -- a patrol this far away is let go
 local SPAWN_EVERY_S = 4.0 -- at most one new patrol this often
 local FIND_M = 12.0 -- a new car or officer is looked for this close to where it was asked
+-- A patrol at rest this long (not in a stop) is set driving again; at rest that long
+-- once more, it's retired: sent far away once you can't see it (2026-12-17 player
+-- report: one stood by their house for good). A script can't delete people
+-- (DELETE_PED looks up a game script thread), so they go out of the game's range.
+local STUCK_S = 45.0
+local SEND_AWAY_M = 600.0
+local MISSION_LOOK_S = 1.0 -- how often the game is asked whether a mission is on
+-- A police car following you that has fallen this far behind gets more engine power
+-- (as viDuty's units had) until it's back within BOOST_TO_M (player report: speeders
+-- got away before the officer could catch up).
+local BOOST_FROM_M, BOOST_TO_M, BOOST = 45.0, 25.0, 1.5
 local MAKE_POLLS = 24 -- a step that hasn't worked in this many polls: given up
 -- The player's money buckets (VISE::_ADD_CASH).
 local WALLET, BANK = 0x96F2DE61, 0x545AA73A
@@ -403,11 +414,12 @@ local function release(c: Cop)
 	end
 end
 
+local boost_car: string? = nil -- the police car following you, with more power while far behind
 local after: { cop: Cop, t: number, told: number }? = nil -- the last stop's police car, watched 30 s
 local function finish(why: string)
 	log("stop over: " .. why)
 	law_quiet(nil, false)
-	if last_me ~= nil and string.sub(why, 1, 5) ~= "drove" and why ~= "far too fast" then
+	if last_me ~= nil and string.sub(why, 1, 5) ~= "drove" and why ~= "far too fast" and why ~= "a mission started" then
 		calm_game(last_me :: string, "stop over")
 	end
 	if cop ~= nil then
@@ -415,6 +427,7 @@ local function finish(why: string)
 	end
 	cop, offences, waiting = nil, {}, {}
 	speeding_for, worst_over = 0, 0
+	boost_car = nil
 	cooldown = COOLDOWN_S
 	set_state("watch")
 end
@@ -437,6 +450,8 @@ end
 
 local function start_stop(me: string, mine: string, c: Cop)
 	cop = c
+	call("PED::SET_DRIVER_ABILITY", "h,f32->", c.driver, 1.0)
+	call("PED::SET_DRIVER_AGGRESSIVENESS", "h,f32->", c.driver, 1.0)
 	told_fight = false
 	law_quiet(me, true)
 	local whats = {}
@@ -602,6 +617,44 @@ local function let_go(car: string, why: string)
 	log("patrol let go: " .. why)
 end
 
+-- On screen (the game's camera), so nothing appears or vanishes in view.
+local screen_x, screen_y = buffer.create(4), buffer.create(4)
+local function point_on_screen(x: number, y: number, z: number): boolean
+	local ok, on = call("GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD", "v3,buf,buf->b", x, y, z, screen_x, screen_y)
+	return ok and on == true
+end
+local function entity_on_screen(e: string): boolean
+	local ok, on = call("ENTITY::IS_ENTITY_ON_SCREEN", "h->b", e)
+	return not ok or on == true
+end
+
+local retiring: { [string]: string } = {} -- car -> officer: sent away once out of sight
+local still: { [string]: number } = {} -- car -> seconds at rest
+local nudged: { [string]: boolean } = {} -- set driving again once already
+local function retire(car: string, why: string)
+	retiring[car] = ours[car] :: string
+	ours[car], still[car], nudged[car] = nil, nil, nil
+	log("patrol retired: " .. why)
+end
+local function send_away(me: string, car: string, officer: string)
+	local x, y, z = position(car)
+	local mx, my = position(me)
+	if x == nil or mx == nil then
+		return
+	end
+	local dx, dy = (x :: number) - (mx :: number), (y :: number) - (my :: number)
+	local d = math.sqrt(dx * dx + dy * dy)
+	if d < 0.5 then
+		dx, dy, d = 1, 0, 1
+	end
+	local tx, ty = (x :: number) + dx / d * SEND_AWAY_M, (y :: number) + dy / d * SEND_AWAY_M
+	call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", car, tx, ty, z, false, false, false, 0.0)
+	local ok_in, inside = call("PED::IS_PED_IN_VEHICLE", "h,h,b->b", officer, car, false)
+	if valid(officer) and not (ok_in and inside == true) then
+		call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET", "h,v3,b,b,b,f32->", officer, tx + 3, ty, z, false, false, false, 0.0)
+	end
+end
+
 local function count_ours(): number
 	local n = 0
 	for _ in ours do
@@ -620,13 +673,25 @@ local function give_up(why: string)
 end
 
 -- One step of making a patrol a poll, and letting far ones go.
-local function patrols(me: string, dt: number, busy: string?)
+local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 	local px, py, pz = position(me)
 	if px == nil then
 		return
 	end
+	-- Retired patrols leave once you can't see them.
+	for car, officer in retiring do
+		if not valid(car) then
+			retiring[car] = nil
+		elseif distance(car, me) > LET_GO_M or (distance(car, me) > 40 and not entity_on_screen(car)) then
+			retiring[car] = nil
+			send_away(me, car, officer)
+			log("retired patrol sent away")
+		end
+	end
 	for car, officer in ours do
-		if car ~= busy then
+		if mission and car ~= busy then
+			retire(car, "a mission is on")
+		elseif car ~= busy and car ~= other_cop then
 			if not valid(car) or not valid(officer) then
 				let_go(car, "gone")
 			elseif distance(car, me) > LET_GO_M then
@@ -635,14 +700,33 @@ local function patrols(me: string, dt: number, busy: string?)
 				local ok_dead, dead = call("ENTITY::IS_ENTITY_DEAD", "h->b", officer)
 				if ok_dead and dead == true then
 					let_go(car, "officer down")
+				elseif speed(car) < STOPPED_V then
+					still[car] = (still[car] or 0) + dt
+					if (still[car] :: number) >= STUCK_S then
+						if nudged[car] then
+							retire(car, string.format("at rest %.0f s twice", STUCK_S))
+						else
+							nudged[car], still[car] = true, 0
+							call("TASK::TASK_VEHICLE_DRIVE_WANDER", "h,h,f32,u32,b->", officer, car, WANDER_V, WANDER_FLAGS, false)
+							log(string.format("patrol at rest %.0f s: set driving again", STUCK_S))
+						end
+					end
+				else
+					still[car], nudged[car] = 0, nil
 				end
 			end
+		else
+			still[car] = 0
 		end
 	end
 	spawn_wait -= dt
 	local m = making
+	if mission and m ~= nil then
+		give_up("a mission is on")
+		return
+	end
 	if m == nil then
-		if PATROLS == 0 or no_spawn ~= nil or spawn_wait > 0 or on_duty or count_ours() >= PATROLS or wanted_level(me) > 0 then
+		if PATROLS == 0 or mission or no_spawn ~= nil or spawn_wait > 0 or on_duty or count_ours() >= PATROLS or wanted_level(me) > 0 then
 			return
 		end
 		spawn_wait = SPAWN_EVERY_S
@@ -651,6 +735,9 @@ local function patrols(me: string, dt: number, busy: string?)
 		local x, y, z, h = road_near((px :: number) + math.cos(a) * r, (py :: number) + math.sin(a) * r, pz :: number)
 		if x == nil or math.sqrt(((x :: number) - (px :: number)) ^ 2 + ((y :: number) - (py :: number)) ^ 2) < SPAWN_MIN_M * 0.7 then
 			return -- no road out there, or too near you: another try later
+		end
+		if point_on_screen(x :: number, y :: number, (z :: number) + 1.0) then
+			return -- you'd see it appear: another try later (2026-12-17 player report)
 		end
 		local model = OFFICERS[math.random(#OFFICERS)]
 		call("STREAMING::REQUEST_MODEL", "u64->", PATROL_CAR)
@@ -918,6 +1005,24 @@ local function others(me: string, mine: string?, dt: number)
 	end
 end
 
+-- Missions (2026-12-17 player reports: police turned up in one, and a drone in
+-- another got speeding lines): nothing is watched and no patrols are kept.
+local mission_on, mission_look = false, 0
+local function on_mission(dt: number): boolean
+	mission_look -= dt
+	if mission_look > 0 then
+		return mission_on
+	end
+	mission_look = MISSION_LOOK_S
+	local ok, yes = call("VISE::_IS_MISSION_ACTIVE", "->b")
+	local now = ok and yes == true
+	if now ~= mission_on then
+		mission_on = now
+		log(if now then "a mission is on: resting until it's over" else "the mission is over: watching again")
+	end
+	return mission_on
+end
+
 local function tick(dt: number)
 	if cooldown > 0 then
 		cooldown -= dt
@@ -928,7 +1033,19 @@ local function tick(dt: number)
 		return
 	end
 	last_me = me
-	patrols(me, dt, if cop ~= nil then (cop :: Cop).car else nil)
+	local mission = on_mission(dt)
+	if mission then
+		if cop ~= nil then
+			release(cop :: Cop)
+			finish("a mission started")
+		end
+		pending, offences, speeding_for, waiting = nil, {}, 0, {}
+		end_other("a mission started")
+	end
+	patrols(me, dt, if cop ~= nil then (cop :: Cop).car else nil, mission)
+	if mission then
+		return
+	end
 	local a = after
 	if a ~= nil then
 		a.t += dt
@@ -1039,6 +1156,14 @@ local function tick(dt: number)
 	end
 
 	if state == "follow" then
+		-- Fallen behind: more engine power until it's close again.
+		local gap = distance(c.car, me)
+		if boost_car == nil and gap > BOOST_FROM_M then
+			boost_car = c.car
+			log(string.format("the police car is %.0f m behind: more power", gap))
+		elseif boost_car ~= nil and gap < BOOST_TO_M then
+			boost_car = nil
+		end
 		-- You may get out after stopping: that's stopped too.
 		local v = if driving then speed(mine) else speed(me)
 		if v < STOPPED_V then
@@ -1047,6 +1172,7 @@ local function tick(dt: number)
 			stopped_for = 0
 		end
 		if stopped_for >= STOPPED_S then
+			boost_car = nil
 			stop_x, stop_y = position(me)
 			-- The spot: behind your car (or you, on foot), a little to the traffic side.
 			local at = if driving then mine else me
@@ -1136,6 +1262,15 @@ end
 vise.on_tick(function(dt: number)
 	if not vise.native.available() then
 		return
+	end
+	-- Engine power is raised a frame at a time.
+	local b = boost_car
+	if b ~= nil then
+		if valid(b) then
+			call("VEHICLE::SET_VEHICLE_CHEAT_POWER_INCREASE", "h,f32->", b, BOOST)
+		else
+			boost_car = nil
+		end
 	end
 	since_poll += dt
 	if since_poll < POLL_S then
