@@ -3166,6 +3166,26 @@ local function tick(dt: number)
 			log(string.format("police car still %.0f m from its spot after %.0f s: asked again", d, state_t))
 			drive_to_spot(c, false)
 		end
+		-- Level with its spot, a lane or two to the side (2026-12-19 player report: it slow
+		-- rolled right past after you stopped, never within PARK_THERE_M of the spot): halt now.
+		do
+			local mx, my = position(if driving then mine else me)
+			local fx, fy = forward(if driving then mine else me)
+			local cx, cy = position(c.car)
+			if mx ~= nil and fx ~= nil and cx ~= nil then
+				local dx, dy = (cx :: number) - (mx :: number), (cy :: number) - (my :: number)
+				local along = dx * (fx :: number) + dy * (fy :: number)
+				local side = math.abs(dy * (fx :: number) - dx * (fy :: number))
+				local spot = if LOST.front then PARK_BACK_M else -PARK_BACK_M
+				local level = if LOST.front then along <= spot + 6 and along >= spot - 1 else along >= spot - 1 and along <= 3
+				if level and side < 8 and d >= PARK_THERE_M then
+					log(string.format("police car level with its spot (%.1f m off it, %.0f m to the side of your line): parked", d, side))
+					call("VEHICLE::_BRING_VEHICLE_TO_HALT_MS", "h,f32,i32,b,b->", c.car, 2.0, -1, false, false)
+					set_state("halt")
+					return
+				end
+			end
+		end
 		-- There, or nearly there and not getting any nearer, or near and this has taken too long.
 		if d < PARK_THERE_M or (d < PARK_NEAR_M and state_t > 3 and speed(c.car) < STOPPED_V) or (d < PARK_CLOSE_M and state_t > PARK_GIVE_UP_S) then
 			log(string.format("police car parked %.1f m from its spot, %.0f m from you", d, distance(c.car, me)))

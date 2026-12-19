@@ -75,7 +75,8 @@ offence can be switched off, and each fine changed, in the settings.
    and a **PULL OVER** notice comes up.
 2. Stop within 45 seconds. The police car pulls in about 9 m behind your car.
    You can back up toward it; that isn't driving off. If it goes past you, it
-   pulls in ahead of you instead and the officer walks back.
+   pulls in ahead of you instead and the officer walks back; one that comes up
+   the next lane stops level with your car rather than rolling on.
    If the police car gets no nearer for 10 seconds, the officer has lost you:
    a **FREE TO GO** notice comes up, and you can leave without being wanted.
 3. The officer gets out, walks to your window and writes a **ticket** listing
