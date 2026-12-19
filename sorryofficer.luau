@@ -1547,6 +1547,25 @@ local function check_red(me: string, mine: string): boolean
 end
 
 local Drive = {} :: { setup: () -> (), forget: () -> (), check: (string, string, number) -> { Offence }, info: () -> string }
+local function road_near(x: number, y: number, z: number): (number?, number?, number?, number?)
+	local pos, dir = buffer.create(16), buffer.create(4)
+	local ok, found = call("PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING", "v3,buf,buf,u32->b", x, y, z, pos, dir, 1)
+	if not ok or found ~= true then
+		return nil, nil, nil, nil
+	end
+	local nx, ny, nz = buffer.readf32(pos, 0), buffer.readf32(pos, 4), buffer.readf32(pos, 8)
+	if nx ~= nx or math.abs(nx) > 1e6 or math.abs(ny) > 1e6 then
+		return nil, nil, nil, nil
+	end
+	local h = buffer.readf32(dir, 0)
+	if h ~= h or math.abs(h) > 1e4 then
+		h = 0
+	elseif math.abs(h) > 2 * math.pi + 0.01 then
+		h = math.rad(h)
+	end
+	return nx, ny, nz, h
+end
+
 function Drive.setup()
 	-- The other offences (2026-12-19). The game keeps, for the player, the time since you
 	-- last hit someone on foot, hit a car, and drove against the traffic (PLAYER::
@@ -1561,6 +1580,12 @@ function Drive.setup()
 	local EVENT_GAP_S = 3.0 -- one hit of a kind counted in this long
 	local WRONG_NOW_MS = 600 -- the against-traffic timer this low: on the wrong side now
 	local WRONG_V, WRONG_HOLD_S, WRONG_GAP_S = 9.0, 6.0, 0.75 -- that long in a row (short gaps forgiven)
+	-- The game's against-traffic timer also fires going through a junction (player report
+	-- 2026-12-19: wrong-side tickets at intersections). Time counts only while the car points
+	-- along the nearest road (either way); turning or crossing another road starts it again.
+	local ALONG_DEG = 30 -- the car within this of the road's line: along it
+	local ROAD_LOOK_S = 0.5 -- the road is read this often while the timer fires
+	local road_look, along_road, road_off = 0, true, -1
 	-- Headlights: VEHICLE::_GET_HEADLIGHT_STATE reads the car's light setting (handler and
 	-- callee traced: a byte & 7 of the car's lights, 1 for no car). The setter's own code takes
 	-- 0 = the game's automatic lights, 2 = on, 3 = full beam; 1 is the only other: off. Which
@@ -1584,6 +1609,7 @@ function Drive.setup()
 	function Drive.forget()
 		timers, recent_v = {}, {}
 		wrong_for, wrong_gap, dark_for = 0, 0, 0
+		road_look, along_road = 0, true
 	end
 
 	-- A player timer (ms): nil if it can't be read.
@@ -1694,7 +1720,27 @@ function Drive.setup()
 		end
 		if OPT.wrong then
 			local t = player_timer("PLAYER::GET_TIME_SINCE_PLAYER_DROVE_AGAINST_TRAFFIC")
-			if t ~= nil and t >= 0 and t < WRONG_NOW_MS and v >= WRONG_V then
+			road_look -= dt
+			if t ~= nil and t >= 0 and t < WRONG_NOW_MS and v >= WRONG_V and road_look <= 0 then
+				road_look = ROAD_LOOK_S
+				along_road = true
+				local x, y, z = position(mine)
+				local h = heading(mine)
+				if x ~= nil and h ~= nil then
+					local _, _, _, rh = road_near(x :: number, y :: number, z :: number)
+					if rh ~= nil then
+						local d = math.abs((h - math.deg(rh)) % 180)
+						road_off = math.min(d, 180 - d)
+						along_road = road_off <= ALONG_DEG
+					end
+				end
+				if not along_road and wrong_for > 0 then
+					log(string.format("against the traffic %.1f s, then across a road or turning: not the wrong side", wrong_for))
+				end
+			end
+			if t ~= nil and t >= 0 and t < WRONG_NOW_MS and v >= WRONG_V and not along_road then
+				wrong_for, wrong_gap = 0, 0
+			elseif t ~= nil and t >= 0 and t < WRONG_NOW_MS and v >= WRONG_V then
 				wrong_for += dt
 				wrong_gap = 0
 			elseif wrong_for > 0 then
@@ -1705,7 +1751,7 @@ function Drive.setup()
 			end
 			if wrong_for >= WRONG_HOLD_S then
 				if wrong_for - dt < WRONG_HOLD_S then
-					log(string.format("on the wrong side of the road for %.0f s", wrong_for))
+					log(string.format("on the wrong side of the road for %.0f s (car %.0f deg off the road's line)", wrong_for, road_off))
 				end
 				table.insert(found, { kind = "wrong", what = "Driving on the wrong side of the road", fine = FINES.wrong_side })
 			end
@@ -1738,25 +1784,6 @@ end
 Drive.setup()
 
 -- Extra patrols ------------------------------------------------------------
-
-local function road_near(x: number, y: number, z: number): (number?, number?, number?, number?)
-	local pos, dir = buffer.create(16), buffer.create(4)
-	local ok, found = call("PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING", "v3,buf,buf,u32->b", x, y, z, pos, dir, 1)
-	if not ok or found ~= true then
-		return nil, nil, nil, nil
-	end
-	local nx, ny, nz = buffer.readf32(pos, 0), buffer.readf32(pos, 4), buffer.readf32(pos, 8)
-	if nx ~= nx or math.abs(nx) > 1e6 or math.abs(ny) > 1e6 then
-		return nil, nil, nil, nil
-	end
-	local h = buffer.readf32(dir, 0)
-	if h ~= h or math.abs(h) > 1e4 then
-		h = 0
-	elseif math.abs(h) > 2 * math.pi + 0.01 then
-		h = math.rad(h)
-	end
-	return nx, ny, nz, h
-end
 
 -- Entities of one kind near a point whose model is in `models`: handle -> model.
 local function near_models(kind: number, x: number, y: number, z: number, models: { [string]: boolean }): { [string]: string }
