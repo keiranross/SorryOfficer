@@ -1550,6 +1550,8 @@ function Drive.setup()
 	-- went back since the last poll; driving against the traffic keeps restamping it.
 	local PED_HIT_V = 6.0 -- hitting someone on foot counts going at least this fast (13 mph)
 	local CRASH_V, CRASH_LOOK_S = 11.0, 1.0 -- a crash counts going this fast (25 mph) in the second before it
+	local DROP_S, DROP_NEAR_M = 0.5, 8.0 -- a sudden stop: within this long, by a car within this far
+	local dented: { [string]: boolean } = {} -- cars already counted as crashed into
 	local HIT_FRESH_MS = 1500 -- a timer this low that went back: it happened since the last poll
 	local EVENT_GAP_S = 3.0 -- one hit of a kind counted in this long
 	local WRONG_NOW_MS = 600 -- the against-traffic timer this low: on the wrong side now
@@ -1648,6 +1650,41 @@ function Drive.setup()
 			log(string.format("you crashed into a car at %s", say_speed(before)))
 			if before >= CRASH_V then
 				table.insert(found, { kind = "crash", what = "Careless driving: crashing into another car", fine = FINES.crash })
+			end
+		elseif OPT.crash and (quiet.car or 0) <= 0 and (quiet.drop or 0) <= 0 then
+			-- The game's hit-a-car timer read 0 ms a second after a 36 mph crash live
+			-- (2026-12-19): so also a sudden stop (CRASH_V or more to under half within
+			-- DROP_S) next to a car your car just damaged. A kerb, a wall or hard braking
+			-- damages no car: no ticket.
+			local peak = 0
+			for k = 1, #recent_v - 1 do
+				if recent_v[k][1] <= DROP_S then
+					peak = math.max(peak, recent_v[k][2])
+				end
+			end
+			if peak >= CRASH_V and v < peak * 0.5 then
+				local x, y, z = position(mine)
+				local hit_car: string? = nil
+				if x ~= nil then
+					for _, car in cars_near(x :: number, y :: number, z :: number, DROP_NEAR_M) do
+						if car ~= mine and not dented[car] then
+							local _, by_you = call("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", "h,h,b,b->b", car, mine, true, true)
+							if by_you == true then
+								hit_car = car
+								break
+							end
+						end
+					end
+				end
+				quiet.drop = EVENT_GAP_S -- one line a sudden stop
+				if hit_car ~= nil then
+					quiet.car = EVENT_GAP_S
+					dented[hit_car :: string] = true -- one ticket a car
+					log(string.format("you crashed into a car at %s (a sudden stop to %s by a car you damaged)", say_speed(peak), say_speed(v)))
+					table.insert(found, { kind = "crash", what = "Careless driving: crashing into another car", fine = FINES.crash })
+				else
+					log(string.format("a sudden stop from %s to %s, no car damaged by you: no crash", say_speed(peak), say_speed(v)))
+				end
 			end
 		end
 		if OPT.wrong then
