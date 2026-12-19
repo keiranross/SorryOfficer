@@ -217,6 +217,7 @@ local POLICE_CLASS = 18
 -- A high-risk stop (a stolen car).
 local HR = {
 	want = nil :: any, -- a wanted level just asked for: { me, level, t, tries }, read back after 1.5 s
+	cap_told = false,
 	AIM_M = 7.0, -- the officer comes no nearer than this, gun on you
 	OUT_S = 30.0, -- to get out of the car once told
 	WAIT_S = 4.0, -- out of the car this long: the car is taken, the ticket written
@@ -1297,16 +1298,32 @@ function LOST.why(me: string, mine: string?): string
 	end
 	local parts = {}
 	for _, car in cars_near(x :: number, y :: number, z :: number, 120) do
-		if car ~= mine and is_police_car(car) and #parts < 5 then
+		if car ~= mine and is_police_car(car) and #parts < 3 then -- a log line holds 256 characters
 			local _, _, cz = position(car)
 			local d = driver_of(car)
-			table.insert(parts, string.format("%.0f m%s, %+.0f m up, %s, %s", distance(car, me), if ours[car] ~= nil then " (ours)" else "",
-				(cz or z :: number) - (z :: number), if d ~= nil and d ~= me then "driver" else "no driver",
-				if mine ~= nil and LOST.sees(car, mine :: string) then "clear view" else "no view"))
+			table.insert(parts, string.format("%.0f m%s %+.0f up %s %s", distance(car, me), if ours[car] ~= nil then " ours" else "",
+				(cz or z :: number) - (z :: number), if d ~= nil and d ~= me then "driver" else "empty",
+				if mine ~= nil and LOST.sees(car, mine :: string) then "view" else "no view"))
 		end
 	end
-	return string.format("%d police car(s) within 120 m%s%s; on duty %s, cooldown %.0f s, wanted %d", #parts,
+	return string.format("%d police car(s) within 120 m%s%s; duty %s, cooldown %.0f, wanted %d", #parts,
 		if #parts > 0 then ": " else "", table.concat(parts, "; "), tostring(on_duty), cooldown, wanted_level(me))
+end
+-- A police car (not `skip`) behind you, on your level, within police_see_m, that sees you.
+function LOST.behind(me: string, mine: string, x: number, y: number, z: number, fx: number, fy: number, skip: string): Cop?
+	for _, car in cars_near(x, y, z, SEE_M) do
+		if car ~= mine and car ~= skip and car ~= other_cop and is_police_car(car) then
+			local d = driver_of(car)
+			local cx, cy, cz = position(car)
+			if d ~= nil and d ~= me and cx ~= nil then
+				local ahead = ((cx :: number) - x) * fx + ((cy :: number) - y) * fy
+				if ahead < -BEHIND_M and math.abs((cz :: number) - z) < LOST.DZ_M and distance(car, me) <= SEE_M and LOST.sees(car, mine) then
+					return { car = car, driver = d }
+				end
+			end
+		end
+	end
+	return nil
 end
 LOST.quiet = 0.0 -- seconds until another "seen by no police car" line
 
@@ -1553,7 +1570,8 @@ function Drive.setup()
 	local night, lights_state = false, -1
 	local lights_car, lights_told = "", -2 -- your car's light setting, logged when it changes
 	function Drive.info(): string -- for the test hook
-		return string.format("night %s, lights %d, dark %.1f s, wrong side %.1f s", tostring(night), lights_state, dark_for, wrong_for)
+		return string.format("night %s, lights %d, dark %.1f s, wrong %.1f s, hit car %s ms", tostring(night), lights_state, dark_for,
+			wrong_for, tostring(timers.car))
 	end
 
 	function Drive.forget()
@@ -1583,7 +1601,9 @@ function Drive.setup()
 		end
 		local before = timers[key]
 		timers[key] = t
-		if before ~= nil and t >= 0 and t < before and t < HIT_FRESH_MS and (quiet[key] or 0) <= 0 then
+		-- (before < 0: never hit before this one; the game answers -1 then, so the first
+		-- crash of a session was missed: live 2026-12-19, no crash line at all)
+		if before ~= nil and t >= 0 and (before < 0 or t < before) and t < HIT_FRESH_MS and (quiet[key] or 0) <= 0 then
 			quiet[key] = EVENT_GAP_S -- scraping along a car restamps it every frame: one crash
 			return true
 		end
@@ -2954,7 +2974,13 @@ local function tick(dt: number)
 			local now = wanted_level(wq.me)
 			local _, max = call("PLAYER::GET_MAX_WANTED_LEVEL", "->i32")
 			log(string.format("wanted level now %d (asked %d, most allowed %s)", now, wq.level, tostring(max)))
-			if now < wq.level and wq.tries < 2 then
+			if max == 0 and now == 0 then
+				if not HR.cap_told then
+					HR.cap_told = true
+					log("the game's wanted cap is 0 (another mod?): no wanted level")
+				end
+				HR.want = nil
+			elseif now < wq.level and wq.tries < 2 then
 				call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", wq.me, wq.level)
 				wq.t, wq.tries = 0, wq.tries + 1
 			else
@@ -3051,6 +3077,17 @@ local function tick(dt: number)
 			if ahead < -BEHIND_M and math.abs((cz :: number) - (z :: number)) < LOST.DZ_M and LOST.sees(pc.car, mine) then
 				pending = nil
 				start_stop(me, mine, pc)
+			elseif ahead >= -BEHIND_M then
+				-- Still not behind you (live 2026-12-19: one of our patrols drove along beside
+				-- you and held the stop until it timed out): another police car behind you that
+				-- sees you takes it.
+				local alt = LOST.behind(me, mine, x :: number, y :: number, z :: number, fx :: number, fy :: number, pc.car)
+				if alt ~= nil then
+					log(string.format("the police car that saw you isn't behind you: one %.0f m behind you takes the stop",
+						distance(alt.car, me)))
+					pending = nil
+					start_stop(me, mine, alt)
+				end
 			end
 		end
 		return
