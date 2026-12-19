@@ -1162,7 +1162,11 @@ end
 -- viDuty tells every script when you go on or off duty.
 local on_duty = false
 vise.events.on("police.duty", function(p: any)
-	on_duty = type(p) == "table" and p.on == true
+	local now = type(p) == "table" and p.on == true
+	if now ~= on_duty then
+		log(if now then "you are on duty in viDuty: no stops while on duty" else "you are off duty in viDuty: stops on")
+	end
+	on_duty = now
 end)
 
 type Offence = { kind: string, what: string, fine: number }
@@ -1283,6 +1287,28 @@ function LOST.track(d: number): boolean
 	end
 	return state_t - LOST.best_t > LOST.S
 end
+-- Why no police car sees you: the police cars within 120 m, each with how far, how
+-- far up or down, a driver or not and a clear view or not (a log line and the hook).
+function LOST.why(me: string, mine: string?): string
+	local x, y, z = position(me)
+	if x == nil then
+		return "no position"
+	end
+	local parts = {}
+	for _, car in cars_near(x :: number, y :: number, z :: number, 120) do
+		if car ~= mine and is_police_car(car) and #parts < 5 then
+			local _, _, cz = position(car)
+			local d = driver_of(car)
+			table.insert(parts, string.format("%.0f m%s, %+.0f m up, %s, %s", distance(car, me), if ours[car] ~= nil then " (ours)" else "",
+				(cz or z :: number) - (z :: number), if d ~= nil and d ~= me then "driver" else "no driver",
+				if mine ~= nil and LOST.sees(car, mine :: string) then "clear view" else "no view"))
+		end
+	end
+	return string.format("%d police car(s) within 120 m%s%s; on duty %s, cooldown %.0f s, wanted %d", #parts,
+		if #parts > 0 then ": " else "", table.concat(parts, "; "), tostring(on_duty), cooldown, wanted_level(me))
+end
+LOST.quiet = 0.0 -- seconds until another "seen by no police car" line
+
 function LOST.reset()
 	LOST.best, LOST.best_t, LOST.front = math.huge, 0, false
 end
@@ -2938,11 +2964,20 @@ local function tick(dt: number)
 			Drive.forget()
 			return
 		end
+		LOST.quiet -= dt
 		local sped = WATCH_SPEED and check_speed(mine, dt)
 		local ran = WATCH_RED and check_red(me, mine)
 		local more = Drive.check(me, mine, dt)
 		if sped or ran or #more > 0 then
 			local c = if pending ~= nil then (pending :: Pending).cop else watching_cop(me, mine)
+			if c == nil and LOST.quiet <= 0 then
+				-- only with a police car near (out of sight or range): a line to tell why
+				LOST.quiet = 15
+				local w = LOST.why(me, mine)
+				if string.sub(w, 1, 2) ~= "0 " then
+					log((if sped then "speeding" elseif ran then "red light" else (more[1] :: any).kind) .. ", seen by no police car: " .. w)
+				end
+			end
 			if c ~= nil then
 				if sped and EXTREME > 0 and worst_over >= EXTREME then
 					pending = nil
@@ -3295,7 +3330,7 @@ if type(vise.exports) == "table" and type(vise.exports.provide) == "function" th
 			for _, o in offences do
 				table.insert(whats, o.what)
 			end
-			return { state = state, t = state_t, cooldown = cooldown, high_risk = HR.on, ordered_out = HR.told,
+			return { on_duty = on_duty, state = state, t = state_t, cooldown = cooldown, high_risk = HR.on, ordered_out = HR.told,
 				offences = table.concat(whats, ", "), last = HR.last, taken = HR.taken, ended = HR.ended,
 				cop = if cop ~= nil then (cop :: Cop).car else nil, officer = if cop ~= nil then (cop :: Cop).driver else nil,
 				pending = pending ~= nil, sign = Sign.info(), texts = OPT.texts }
@@ -3305,6 +3340,10 @@ if type(vise.exports) == "table" and type(vise.exports.provide) == "function" th
 		elseif cmd == "pay" then
 			PAY = value == true and flag("pay_tickets", true)
 			return true
+		elseif cmd == "why" then
+			local ok_me, me = call("PLAYER::PLAYER_PED_ID", "->h")
+			local ok_car, mine = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
+			return if ok_me then LOST.why(me, if ok_car and valid(mine) then mine else nil) else "no player"
 		elseif cmd == "sees" then
 			local ok_me, me = call("PLAYER::PLAYER_PED_ID", "->h")
 			local ok_car, mine = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
