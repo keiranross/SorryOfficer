@@ -63,7 +63,9 @@ To take it out again, delete `sorryofficer.luau`.
 - **Crashing into another car** at 25 mph or more. A bump at low speed doesn't
   count, and neither does someone driving into you while you wait.
 
-A police car has to be within `police_see_m` to see it. Going far over the
+A police car has to be within `police_see_m` to see it, and has to have a
+clear view of you: not from behind a building, and not from a bridge or road
+above or below you. Going far over the
 limit (`wanted_over_mph`) skips the stop: you're wanted straight away. Each
 offence can be switched off, and each fine changed, in the settings.
 
@@ -72,8 +74,10 @@ offence can be switched off, and each fine changed, in the settings.
 1. The police car that saw you waits until it's behind you, then lights you up
    and a **PULL OVER** notice comes up.
 2. Stop within 45 seconds. The police car pulls in about 9 m behind your car.
-   You can back up toward it; that isn't driving off. If it never gets to you,
-   you're free to go.
+   You can back up toward it; that isn't driving off. If it goes past you, it
+   pulls in ahead of you instead and the officer walks back.
+   If the police car gets no nearer for 10 seconds, the officer has lost you:
+   a **FREE TO GO** notice comes up, and you can leave without being wanted.
 3. The officer gets out, walks to your window and writes a **ticket** listing
    what you did and the fine: $75 to $450 for speeding (by how far over),
    $200 for a red light, $500 for hitting someone, $250 for the wrong side,

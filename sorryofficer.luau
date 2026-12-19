@@ -202,7 +202,7 @@ local PARK_FAR_V, PARK_CLOSE_V, PARK_FLAGS, PARK_STOP_M = 15.0, 7.0, 0xC003F, 3.
 local PARK_CLOSE_M, PARK_THERE_M, PARK_NEAR_M, PARK_GIVE_UP_S = 30.0, 3.5, 12.0, 25.0
 -- Far from its spot it hurries; it only gives up and parks where it is once near
 -- (2026-12-19 player report: it parked ~30 car lengths away). Never there: let go.
-local PARK_RUSH_M, PARK_RUSH_V, NEVER_CAME_S = 80.0, 25.0, 90.0
+local PARK_RUSH_M, PARK_RUSH_V, NEVER_CAME_S = 80.0, 25.0, 45.0
 local NEARER_M = 5.0 -- you moved this much nearer the police car: coming to it, not driving off
 local WALK_GIVE_UP_S = 30.0 -- the officer writes it wherever they are after this
 local WINDOW_M = 2.6 -- the officer at your window
@@ -1238,6 +1238,55 @@ end
 -- The police car pulling over another driver, if any (set further down).
 local other_cop: string? = nil
 
+-- Seeing you and losing you (2026-12-19 player reports: stopped by police out of sight,
+-- under an overpass; a stop whose police car never came made you wanted when you left).
+local LOST = {
+	DZ_M = 6.0, -- a police car this far above or below you (a bridge, an overpass) can't see you
+	S = 10.0, -- a police car not getting this much nearer in this long has lost you
+	GAIN_M = 3.0,
+	NEAR_M = 60.0, -- leaving while it's nearer than this (or still closing in) is driving off
+	best = math.huge, -- the police car's nearest yet to where it's going, and when
+	best_t = 0.0,
+	front = false, -- it went past you: it parks in front of you
+}
+-- A clear view from the police car to you: the map only (buildings, bridges, the
+-- ground), as viDuty's world part (SHAPETEST LOS probe, live since 2026-12-13). A
+-- probe that fails counts as a clear view; a hit right by your car too.
+local los_hit, los_at, los_normal, los_entity = buffer.create(16), buffer.create(16), buffer.create(16), buffer.create(16)
+function LOST.sees(car: string, you: string): boolean
+	local cx, cy, cz = position(car)
+	local x, y, z = position(you)
+	if cx == nil or x == nil then
+		return false
+	end
+	if math.abs((cz :: number) - (z :: number)) > LOST.DZ_M then
+		return false
+	end
+	local ok, probe = call("SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE", "v3,v3,i32,h,i32->i32",
+		cx, cy, (cz :: number) + 1.3, x, y, (z :: number) + 0.8, 1, car, 7)
+	if not ok or type(probe) ~= "number" then
+		return true
+	end
+	buffer.writeu32(los_hit, 0, 0)
+	local ok_r, status = call("SHAPETEST::GET_SHAPE_TEST_RESULT", "i32,buf,buf,buf,buf,b->i32", probe, los_hit, los_at,
+		los_normal, los_entity, false)
+	if not ok_r or status ~= 2 or buffer.readu32(los_hit, 0) == 0 then
+		return true
+	end
+	local hx, hy = buffer.readf32(los_at, 0), buffer.readf32(los_at, 4)
+	return hx == hx and hy == hy and ((hx - (x :: number)) ^ 2 + (hy - (y :: number)) ^ 2) < 9
+end
+-- The police car came no nearer for LOST.S: it lost you.
+function LOST.track(d: number): boolean
+	if d < LOST.best - LOST.GAIN_M then
+		LOST.best, LOST.best_t = d, state_t
+	end
+	return state_t - LOST.best_t > LOST.S
+end
+function LOST.reset()
+	LOST.best, LOST.best_t, LOST.front = math.huge, 0, false
+end
+
 -- The police car nearest to you that can see you, or nil.
 local function watching_cop(me: string, mine: string): Cop?
 	local x, y, z = position(me)
@@ -1250,7 +1299,8 @@ local function watching_cop(me: string, mine: string): Cop?
 			local d = driver_of(car)
 			if d ~= nil and d ~= me then
 				local dist = distance(car, me)
-				if dist < best_d then
+				-- police_see_m holds even if the game's list reaches further
+				if dist <= SEE_M and dist < best_d and LOST.sees(car, mine) then
 					best, best_d = { car = car, driver = d }, dist
 				end
 			end
@@ -1375,6 +1425,7 @@ local function start_stop(me: string, mine: string, c: Cop)
 		notice("big", "PULL OVER", "Police want you to stop. Pull over and wait.", 5)
 	end
 	stopped_for = 0
+	LOST.reset()
 	set_state("follow")
 end
 
@@ -2933,12 +2984,14 @@ local function tick(dt: number)
 			log(string.format("the police lost you (%.0f m away after %.0f s)", d, p.t))
 			return
 		end
-		local x, y = position(mine)
+		local x, y, z = position(mine)
 		local fx, fy = forward(mine)
-		local cx, cy = position(pc.car)
+		local cx, cy, cz = position(pc.car)
 		if x ~= nil and fx ~= nil and cx ~= nil then
 			local ahead = ((cx :: number) - (x :: number)) * (fx :: number) + ((cy :: number) - (y :: number)) * (fy :: number)
-			if ahead < -BEHIND_M then
+			-- behind you on your road, not on a bridge above or a road below
+			-- and still able to see you
+			if ahead < -BEHIND_M and math.abs((cz :: number) - (z :: number)) < LOST.DZ_M and LOST.sees(pc.car, mine) then
 				pending = nil
 				start_stop(me, mine, pc)
 			end
@@ -3001,7 +3054,13 @@ local function tick(dt: number)
 			set_park_spot(c, me, mine, driving)
 			park_close, park_redo = false, PARK_GIVE_UP_S
 			drive_to_spot(c, false)
+			LOST.reset()
 			set_state("park")
+		elseif LOST.track(gap) and gap > 2 * LOST.NEAR_M and v < FLEE_V then
+			-- Far behind, no nearer for a while, and you're not racing off: it lost you.
+			release(c)
+			notice("big", "FREE TO GO", "The officer lost you. You're free to go.", 6)
+			finish(string.format("the officer lost you (police car %.0f m behind, no nearer in %.0f s)", gap, LOST.S))
 		elseif state_t > COMPLY_S or (state_t > FOLLOW_GRACE_S and gap > ESCAPE_M and v > FLEE_V) then
 			log(string.format("didn't stop: %.0f s after the lights, %.0f m from the police car, %.1f m/s", state_t, gap, v))
 			release(c)
@@ -3034,10 +3093,18 @@ local function tick(dt: number)
 				if state == "park" then
 					set_park_spot(c, me, mine, driving)
 					park_close = false
+					LOST.best, LOST.best_t, LOST.front = math.huge, state_t, false
 					drive_to_spot(c, false)
 				end
 			end
 		end
+	end
+	if moved > DRIVE_OFF_M and state == "park" and distance(c.car, me) > LOST.NEAR_M and state_t - LOST.best_t > 5 then
+		-- It was far and not closing in: it lost you, you're not driving off (player report).
+		release(c)
+		notice("big", "FREE TO GO", "The officer lost you. You're free to go.", 6)
+		finish(string.format("the officer lost you: you left while the police car was %.0f m away and not coming", distance(c.car, me)))
+		return
 	end
 	if moved > DRIVE_OFF_M then
 		log(string.format("you moved %.0f m from where you stopped (%s, %.1f m/s); %s",
@@ -3055,9 +3122,36 @@ local function tick(dt: number)
 	if state == "park" then
 		local x, y = position(c.car)
 		local d = if x ~= nil then math.sqrt(((x :: number) - park_x) ^ 2 + ((y :: number) - park_y) ^ 2) else 0
+		-- Gone past you (2026-12-19 player report: police cars drove past, then looped
+		-- round a block): it parks in front of you instead, and the officer walks back.
+		if not LOST.front then
+			local mx, my = position(me)
+			local fx, fy = forward(if driving then mine else me)
+			local cx, cy = position(c.car)
+			if mx ~= nil and fx ~= nil and cx ~= nil then
+				local ahead = ((cx :: number) - (mx :: number)) * (fx :: number) + ((cy :: number) - (my :: number)) * (fy :: number)
+				if ahead > 3 and ahead < 60 then
+					LOST.front = true
+					park_x = (mx :: number) + (fx :: number) * PARK_BACK_M - (fy :: number) * PARK_SIDE_M
+					park_y = (my :: number) + (fy :: number) * PARK_BACK_M + (fx :: number) * PARK_SIDE_M
+					log(string.format("the police car went %.0f m past you: it parks in front of you", ahead))
+					LOST.best, LOST.best_t = math.huge, state_t
+					park_close = false
+					drive_to_spot(c, false)
+					return
+				end
+			end
+		end
 		if not park_close and d < PARK_CLOSE_M then
 			park_close = true
 			drive_to_spot(c, true)
+		end
+		-- Not getting any nearer: it lost you. You're free to go, and told so.
+		if d >= PARK_CLOSE_M and LOST.track(d) then
+			release(c)
+			notice("big", "FREE TO GO", "The officer lost you. You're free to go.", 6)
+			finish(string.format("the officer lost you (police car %.0f m from its spot, no nearer in %.0f s)", d, LOST.S))
+			return
 		end
 		-- Still far after all this time: it never came, you're free to go.
 		if d >= PARK_CLOSE_M and state_t > NEVER_CAME_S then
@@ -3191,6 +3285,10 @@ if type(vise.exports) == "table" and type(vise.exports.provide) == "function" th
 		elseif cmd == "pay" then
 			PAY = value == true and flag("pay_tickets", true)
 			return true
+		elseif cmd == "sees" then
+			local ok_me, me = call("PLAYER::PLAYER_PED_ID", "->h")
+			local ok_car, mine = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
+			return ok_me and ok_car and type(value) == "string" and valid(mine) and LOST.sees(value, mine)
 		elseif cmd == "limit" then
 			Sign.test_limit = if type(value) == "number" then value else nil
 			return true
