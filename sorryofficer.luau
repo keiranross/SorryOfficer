@@ -105,7 +105,11 @@ local RED_SIDE_M = 8.0 -- within this of its line (the lanes beside it)
 local RED_MIN_V = 5.0 -- going at least this fast
 local PENDING_S = 25.0 -- a police car that saw you waits this long for you to pass it
 local BEHIND_M = 4.0 -- the police car this far behind you: it lights you up
-local COMPLY_S = 35.0 -- to stop after the lights go on
+local COMPLY_S = 45.0 -- to stop after the lights go on
+-- Driving off while the police car follows: far from it AND still going fast, after
+-- a little time to slow down (2026-12-19 player report: braking hard from high speed
+-- left the police car 220 m back, and that alone made you wanted).
+local FOLLOW_GRACE_S, FLEE_V = 12.0, 12.0
 local ESCAPE_M = 220.0 -- this far from the police car while it follows: you drove off
 local STOPPED_V, STOPPED_S = 1.0, 1.5 -- slower than this for this long: stopped
 -- Parking behind you (as viDuty's backup units park): PARK_BACK_M behind your
@@ -113,6 +117,10 @@ local STOPPED_V, STOPPED_S = 1.0, 1.5 -- slower than this for this long: stopped
 local PARK_BACK_M, PARK_SIDE_M = 9.0, 1.5
 local PARK_FAR_V, PARK_CLOSE_V, PARK_FLAGS, PARK_STOP_M = 15.0, 7.0, 0xC003F, 3.0
 local PARK_CLOSE_M, PARK_THERE_M, PARK_NEAR_M, PARK_GIVE_UP_S = 30.0, 3.5, 12.0, 25.0
+-- Far from its spot it hurries; it only gives up and parks where it is once near
+-- (2026-12-19 player report: it parked ~30 car lengths away). Never there: let go.
+local PARK_RUSH_M, PARK_RUSH_V, NEVER_CAME_S = 80.0, 25.0, 90.0
+local NEARER_M = 5.0 -- you moved this much nearer the police car: coming to it, not driving off
 local WALK_GIVE_UP_S = 30.0 -- the officer writes it wherever they are after this
 local WINDOW_M = 2.6 -- the officer at your window
 local TICKET_S = 4.0 -- the officer stays this long after the ticket
@@ -1194,10 +1202,26 @@ local function make_wanted(me: string, why: string)
 end
 
 -- The police car's drive to its spot behind you: slow for the last stretch.
-local park_x, park_y, park_z, park_close = 0, 0, 0, false
+local park_x, park_y, park_z, park_close, park_redo = 0, 0, 0, false, 0
 local function drive_to_spot(c: Cop, close: boolean)
+	local cx, cy = position(c.car)
+	local far = cx ~= nil and math.sqrt(((cx :: number) - park_x) ^ 2 + ((cy :: number) - park_y) ^ 2) > PARK_RUSH_M
 	call("TASK::TASK_VEHICLE_DRIVE_TO_COORD", "h,h,v3,f32,i32,u32,i32,f32,f32->", c.driver, c.car, park_x, park_y, park_z,
-		if close then PARK_CLOSE_V else PARK_FAR_V, 0, 0, PARK_FLAGS, PARK_STOP_M, PARK_CLOSE_M + 10)
+		if close then PARK_CLOSE_V elseif far then PARK_RUSH_V else PARK_FAR_V, 0, 0, PARK_FLAGS, PARK_STOP_M, PARK_CLOSE_M + 10)
+end
+
+-- The spot: behind your car (or you, on foot), a little to the traffic side.
+local function set_park_spot(c: Cop, me: string, mine: string, driving: boolean)
+	local at = if driving then mine else me
+	local x, y, z = position(at)
+	local fx, fy = forward(at)
+	if x ~= nil and fx ~= nil then
+		park_x = (x :: number) - (fx :: number) * PARK_BACK_M - (fy :: number) * PARK_SIDE_M
+		park_y = (y :: number) - (fy :: number) * PARK_BACK_M + (fx :: number) * PARK_SIDE_M
+		park_z = z :: number
+	else
+		park_x, park_y, park_z = position(c.car)
+	end
 end
 
 local function start_stop(me: string, mine: string, c: Cop)
@@ -1580,7 +1604,8 @@ local function patrols(me: string, dt: number, busy: string?, mission: boolean)
 		return
 	end
 	if m == nil then
-		if PATROLS == 0 or mission or no_spawn ~= nil or spawn_wait > 0 or on_duty or count_ours() >= PATROLS or wanted_level(me) > 0 then
+		-- Not during your stop (2026-12-19 player report: another patrol turned up at it).
+		if PATROLS == 0 or mission or busy ~= nil or no_spawn ~= nil or spawn_wait > 0 or on_duty or count_ours() >= PATROLS or wanted_level(me) > 0 then
 			return
 		end
 		spawn_wait = SPAWN_EVERY_S
@@ -1859,7 +1884,7 @@ local function others(me: string, mine: string?, dt: number)
 		run_other(me, dt)
 		return
 	end
-	if OTHERS_EVERY <= 0 or on_duty or wanted_level(me) > 0 then
+	if OTHERS_EVERY <= 0 or on_duty or cop ~= nil or wanted_level(me) > 0 then
 		return
 	end
 	other_wait -= dt
@@ -2044,21 +2069,12 @@ local function tick(dt: number)
 		if stopped_for >= STOPPED_S then
 			boost_car = nil
 			stop_x, stop_y = position(me)
-			-- The spot: behind your car (or you, on foot), a little to the traffic side.
-			local at = if driving then mine else me
-			local x, y, z = position(at)
-			local fx, fy = forward(at)
-			if x ~= nil and fx ~= nil then
-				park_x = (x :: number) - (fx :: number) * PARK_BACK_M - (fy :: number) * PARK_SIDE_M
-				park_y = (y :: number) - (fy :: number) * PARK_BACK_M + (fx :: number) * PARK_SIDE_M
-				park_z = z :: number
-			else
-				park_x, park_y, park_z = position(c.car)
-			end
-			park_close = false
+			set_park_spot(c, me, mine, driving)
+			park_close, park_redo = false, PARK_GIVE_UP_S
 			drive_to_spot(c, false)
 			set_state("park")
-		elseif distance(c.car, me) > ESCAPE_M or state_t > COMPLY_S then
+		elseif state_t > COMPLY_S or (state_t > FOLLOW_GRACE_S and gap > ESCAPE_M and v > FLEE_V) then
+			log(string.format("didn't stop: %.0f s after the lights, %.0f m from the police car, %.1f m/s", state_t, gap, v))
 			release(c)
 			make_wanted(me, "You didn't stop for the police.")
 			finish("drove off")
@@ -2074,6 +2090,25 @@ local function tick(dt: number)
 		release(c)
 		finish("ticket written, you drove on")
 		return
+	end
+	if moved > DRIVE_OFF_M and x ~= nil then
+		-- Nearer the police car than where you stopped: you came to it (2026-12-19 player
+		-- report: reversing up to a far police car made you wanted). Stopped here now.
+		local cx, cy = position(c.car)
+		if cx ~= nil then
+			local was = math.sqrt(((cx :: number) - stop_x) ^ 2 + ((cy :: number) - stop_y) ^ 2)
+			local now = math.sqrt(((cx :: number) - (x :: number)) ^ 2 + ((cy :: number) - (y :: number)) ^ 2)
+			if now < was - NEARER_M then
+				log(string.format("you moved %.0f m nearer the police car (%.0f -> %.0f m): stopped here now", moved, was, now))
+				stop_x, stop_y = x :: number, y :: number
+				moved = 0
+				if state == "park" then
+					set_park_spot(c, me, mine, driving)
+					park_close = false
+					drive_to_spot(c, false)
+				end
+			end
+		end
 	end
 	if moved > DRIVE_OFF_M then
 		log(string.format("you moved %.0f m from where you stopped (%s, %.1f m/s); %s",
@@ -2091,8 +2126,21 @@ local function tick(dt: number)
 			park_close = true
 			drive_to_spot(c, true)
 		end
-		-- There, or nearly there and not getting any nearer, or this has taken too long.
-		if d < PARK_THERE_M or (d < PARK_NEAR_M and state_t > 3 and speed(c.car) < STOPPED_V) or state_t > PARK_GIVE_UP_S then
+		-- Still far after all this time: it never came, you're free to go.
+		if d >= PARK_CLOSE_M and state_t > NEVER_CAME_S then
+			release(c)
+			notice("tip", nil, "The police car never got to you. You're free to go.", 5)
+			finish(string.format("the police car never came (%.0f m from its spot)", d))
+			return
+		end
+		-- Far and not getting there: asked again now and then.
+		if d >= PARK_CLOSE_M and state_t > park_redo then
+			park_redo += PARK_GIVE_UP_S
+			log(string.format("police car still %.0f m from its spot after %.0f s: asked again", d, state_t))
+			drive_to_spot(c, false)
+		end
+		-- There, or nearly there and not getting any nearer, or near and this has taken too long.
+		if d < PARK_THERE_M or (d < PARK_NEAR_M and state_t > 3 and speed(c.car) < STOPPED_V) or (d < PARK_CLOSE_M and state_t > PARK_GIVE_UP_S) then
 			log(string.format("police car parked %.1f m from its spot, %.0f m from you", d, distance(c.car, me)))
 			call("VEHICLE::_BRING_VEHICLE_TO_HALT_MS", "h,f32,i32,b,b->", c.car, 2.0, -1, false, false)
 			set_state("halt")
