@@ -24,9 +24,8 @@ parks behind you, the officer walks up to your window and writes you a ticket,
 then drives on. Drive off instead and you're wanted. The fine comes out of your
 cash.
 
-Now and then the officer lets you off with a warning. Every ticket and warning
-also comes as a text on your phone, and a speed limit sign next to the map shows
-the limit of the road you're on.
+Now and then the officer lets you off with a warning, and a speed limit sign
+next to the map shows the limit of the road you're on.
 
 Police pull over other drivers they see speeding too.
 
@@ -100,13 +99,15 @@ car is taken from you and you're fined $1000 on top of the rest. Drive off,
 stay in the car, or get back in it, and you get the wanted level set by
 `wanted_if_stolen`. You never get a warning in a stolen car.
 
-## Ticket texts
+## Ticket texts (off by default)
 
-Each ticket and warning also arrives on your phone as a text from **Police**,
-naming the police of the area, what you did, the fine and what you paid. The
-texts use the thread of one of the game's side-job contacts (Omar D. from the
-Vice City airport job, Jason's phone); the phone keeps your last two. Set
-`ticket_texts = false` to turn them off.
+With `ticket_texts = true`, each ticket and warning also arrives on your phone
+as a text from **Police**, naming the police of the area, what you did, the fine
+and what you paid. It's off by default because the game has no way for a mod to
+add a contact that texts you: the texts go into the thread of one of the game's
+own side-job contacts (Omar D. from the Vice City airport job, Jason's phone),
+and they stay in your save for good. Without Sorry Officer! they show the game's
+own words again. The phone keeps your last two.
 
 ## The speed limit sign
 
@@ -167,7 +168,7 @@ At the top of `sorryofficer.luau`:
 | `wanted_if_stolen` | `3` | the wanted level for driving off or staying in a stolen car |
 | `fines` | see above | the fine for each offence, in dollars (speeding goes by how far over) |
 | `warning_chance` | `0.25` | how often you get a warning instead of a ticket; `0` never |
-| `ticket_texts` | `true` | tickets and warnings also come as a phone text |
+| `ticket_texts` | `false` | tickets and warnings also come as a phone text (stays in your save; see above) |
 | `speed_sign` | `true` | the speed limit sign next to the map |
 | `speed_sign_size` | `1` | the sign's size (`0.5` to `2`) |
 | `speed_sign_right`, `speed_sign_up` | `0` | move the sign, in hundredths of the screen height |

@@ -21,9 +21,9 @@
 -- A police car has to be near enough to see it. Nothing happens while you're
 -- wanted already, driving a police car, or on duty in viDuty.
 --
--- Now and then the officer lets you off with a warning. Tickets and warnings also
--- come as a text on your phone. A speed limit sign next to the map shows the
--- road's limit while you drive.
+-- Now and then the officer lets you off with a warning. Tickets and warnings can
+-- also come as a text on your phone (ticket_texts, off by default). A speed limit
+-- sign next to the map shows the road's limit while you drive.
 --
 -- The ticket is paid from your cash, and from your bank when your cash isn't
 -- enough (pay_tickets below).
@@ -97,8 +97,11 @@ local SETTINGS = {
 	-- (no fine): 0.25 is one stop in four. 0: never. Never for a stolen car.
 	warning_chance = 0.25,
 
-	-- Tickets and warnings also come as a text on your phone.
-	ticket_texts = true,
+	-- Tickets and warnings also come as a text on your phone. Off unless you turn it
+	-- on: the game can't make a new contact that texts you, so the texts go into the
+	-- thread of one of its own side-job contacts (Omar D., Vice City airport job) and
+	-- stay in your save for good (without this script, with the game's own words).
+	ticket_texts = false,
 
 	-- A US speed limit sign next to the map while you drive on a road with a
 	-- limit. It flashes when the limit drops, and the number turns red while
@@ -152,7 +155,7 @@ local OPT = {
 	stolen = flag("stolen_cars", true),
 	wanted_stolen = math.floor(num("wanted_if_stolen", 3, 0, 5)),
 	warning = num("warning_chance", 0.25, 0, 1),
-	texts = flag("ticket_texts", true),
+	texts = flag("ticket_texts", false),
 	sign = flag("speed_sign", true),
 	sign_size = num("speed_sign_size", 1, 0.5, 2),
 	sign_right = num("speed_sign_right", 0, -100, 100) / 100,
@@ -228,6 +231,8 @@ local HR = {
 	redraw = false,
 	taken = nil :: string?,
 	last_car = nil :: string?,
+	last = nil :: any, -- the last ticket or warning, and how the last stop ended (test hook)
+	ended = nil :: string?,
 }
 -- Extra patrols (the way viDuty's backup units are made, live since 2026-12-11).
 -- Each patrol is the police of the area its road is in (2026-12-18 user: Hamlet's
@@ -1277,6 +1282,7 @@ local boost_car: string? = nil -- the police car following you, with more power 
 local after: { cop: Cop, t: number, told: number }? = nil -- the last stop's police car, watched 30 s
 local function finish(why: string)
 	log("stop over: " .. why)
+	HR.ended = why
 	law_quiet(nil, false)
 	if last_me ~= nil and string.sub(why, 1, 5) ~= "drove" and why ~= "far too fast" and why ~= "a mission started" then
 		calm_game(last_me :: string, "stop over")
@@ -2320,11 +2326,13 @@ local function write_ticket(me: string)
 	local office = HR.office_at(me)
 	local car_taken = if HR.on then " The car has been taken from you." else ""
 	if not HR.on and OPT.warning > 0 and math.random() < OPT.warning then
+		HR.last = { kind = "warning", total = 0, words = table.concat(whats, ", "), stolen = false }
 		log("warning, no ticket: " .. table.concat(whats, ", "))
 		notice("big", "WARNING", table.concat(whats, ", ") .. ". No fine this time.", 7)
 		Texts.send(office .. ": WARNING. " .. table.concat(whats, ". ") .. ". No fine this time.")
 		return
 	end
+	HR.last = { kind = "ticket", total = total, words = table.concat(lines, ", "), stolen = HR.on }
 	log("ticket $" .. total .. ": " .. table.concat(lines, ", "))
 	local paid = pay(total)
 	notice("big", "TICKET $" .. total, table.concat(lines, ", ") .. "." .. paid .. car_taken, 7)
@@ -2368,7 +2376,7 @@ local function watch_taken(me: string, mine: string?, driving: boolean)
 end
 
 
-local Sign = {} :: { setup: () -> (), build: () -> (), poll: (string, string?, boolean, boolean, number) -> (), draw: (number) -> (), hide: () -> () }
+local Sign = {} :: { setup: () -> (), build: () -> (), poll: (string, string?, boolean, boolean, number) -> (), draw: (number) -> (), hide: () -> (), info: () -> any, test_limit: number? }
 function Sign.setup()
 	-- The speed limit sign (speed_sign) ----------------------------------------
 	-- A US speed limit sign (R2-1: white, a black border, SPEED LIMIT over the number)
@@ -2671,6 +2679,7 @@ function Sign.setup()
 	local last_frame: number? = nil
 	local aspect, aspect_look = 16 / 9, 0
 	local draw_fails = 0
+	local drawn = { x = 0, y = 0, w = 0, h = 0, frames = 0 } -- the last sign drawn, for the test hook
 
 	-- The sign's number for a limit in m/s: mph to the nearest 5, km/h to the nearest 10.
 	local function sign_number(limit: number): number
@@ -2715,6 +2724,9 @@ function Sign.setup()
 		local limit: number? = nil
 		if driving and not hide and mine ~= nil then
 			local ok, l = call("VEHICLE::_GET_SEGMENT_SPEED_LIMIT_FOR_VEHICLE", "h,b->f32", mine, false)
+			if Sign.test_limit ~= nil then
+				ok, l = true, Sign.test_limit -- the test hook's limit
+			end
 			if ok and type(l) == "number" and l >= 2 and l <= 60 then
 				limit = l
 			end
@@ -2774,6 +2786,7 @@ function Sign.setup()
 		local cx = (left + wide / 2) / aspect
 		local cy = 1 - SIGN_BOTTOM - OPT.sign_up - tall / 2
 		local sw = wide / aspect
+		drawn.x, drawn.y, drawn.w, drawn.h, drawn.frames = cx, cy, sw, tall, drawn.frames + 1
 		sprite(sp, 0.5 / SIGN_W, 0.5 / SIGN_H, 1 - 0.5 / SIGN_W, 1 - 0.5 / SIGN_H, cx, cy, sw, tall, 255, 255, 255, alpha)
 		-- The number: 10 in digits, their tops 14 in down the 30 in sign.
 		local s = tostring(sign_limit)
@@ -2802,6 +2815,12 @@ function Sign.setup()
 	end
 	function Sign.hide()
 		sign_limit = 0
+	end
+	-- For the test hook: what the sign shows and where it was last drawn (its middle,
+	-- width and height in screen fractions).
+	function Sign.info(): any
+		return { ready = sign_ready, failed = sign_failed, number = sign_limit, red = sign_over, flashing = flash_t > 0,
+			x = drawn.x, y = drawn.y, w = drawn.w, h = drawn.h, frames = drawn.frames, draw_fails = draw_fails }
 	end
 end
 Sign.setup()
@@ -3149,6 +3168,32 @@ vise.on_tick(function(dt: number)
 	since_poll = 0
 	tick(step)
 end)
+
+-- For the AFK test driver (test\probe\sorryofficer_drive.luau, not part of the mod):
+-- another script asks vise.exports "sorryofficer.test". ("state"): what a stop is doing;
+-- ("no_cooldown"): the next stop may start at once; ("limit", m/s or nil): the sign shows
+-- this limit instead of the road's (nil: the road's again).
+if type(vise.exports) == "table" and type(vise.exports.provide) == "function" then
+	pcall(vise.exports.provide, "sorryofficer.test", function(cmd: any, value: any): any
+		if cmd == "state" then
+			local whats = {}
+			for _, o in offences do
+				table.insert(whats, o.what)
+			end
+			return { state = state, t = state_t, cooldown = cooldown, high_risk = HR.on, ordered_out = HR.told,
+				offences = table.concat(whats, ", "), last = HR.last, taken = HR.taken, ended = HR.ended,
+				cop = if cop ~= nil then (cop :: Cop).car else nil, officer = if cop ~= nil then (cop :: Cop).driver else nil,
+				pending = pending ~= nil, sign = Sign.info(), texts = OPT.texts }
+		elseif cmd == "no_cooldown" then
+			cooldown = 0
+			return true
+		elseif cmd == "limit" then
+			Sign.test_limit = if type(value) == "number" then value else nil
+			return true
+		end
+		return nil
+	end)
+end
 
 vise.on_unload(function(why: string)
 	if cop ~= nil and why ~= "shutdown" then
