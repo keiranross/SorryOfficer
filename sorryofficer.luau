@@ -1,5 +1,6 @@
 --!strict
--- Sorry Officer! - police pull you over for speeding and running red lights.
+-- Sorry Officer! - police pull you over for speeding, running red lights and
+-- other bad driving.
 --
 -- Police cars already driving around the city now watch the road. If one of
 -- them sees you speeding or driving through a red light, it puts its lights
@@ -13,8 +14,16 @@
 -- one going the same way as it, and you've gone through the red. Turning at a
 -- light is never counted, and a light with no car waiting at it can't be seen.
 --
+-- Also (each can be switched off below): hitting someone on foot, driving on the
+-- wrong side of the road, driving at night without headlights, and crashing into
+-- another car. A stop in a car the game marks stolen is a high-risk stop.
+--
 -- A police car has to be near enough to see it. Nothing happens while you're
 -- wanted already, driving a police car, or on duty in viDuty.
+--
+-- Now and then the officer lets you off with a warning. Tickets and warnings also
+-- come as a text on your phone. A speed limit sign next to the map shows the
+-- road's limit while you drive.
 --
 -- The ticket is paid from your cash, and from your bank when your cash isn't
 -- enough (pay_tickets below).
@@ -61,6 +70,45 @@ local SETTINGS = {
 	-- Police near you pull over other drivers who speed, at most one every
 	-- this many seconds. 0: never.
 	pull_over_others_every_s = 90,
+
+	-- More things police pull you over for, each only when a police car is near
+	-- enough to see it, and only when it's clear (a short bump or a quick
+	-- overtake never counts):
+	-- hitting someone on foot with your car (going 13 mph or more),
+	hit_pedestrians = true,
+	-- driving on the wrong side of the road for 6 seconds in a row,
+	wrong_side = true,
+	-- driving at night with your headlights switched off, for 8 seconds,
+	no_headlights = true,
+	-- crashing into another car at 25 mph or more.
+	crashes = true,
+
+	-- A stop in a car the game marks as stolen is a high-risk stop: the officer
+	-- gets out with a gun drawn and orders you out. Get out and wait: the car is
+	-- taken from you and you're fined. Drive off, or stay in the car, and you get
+	-- this wanted level.
+	stolen_cars = true,
+	wanted_if_stolen = 3,
+
+	-- The fines in dollars. Speeding goes by how far over you were ($75 to $450).
+	fines = { red_light = 200, hit_pedestrian = 500, wrong_side = 250, no_headlights = 100, crash = 300, stolen_car = 1000 },
+
+	-- How often the officer lets you off with a warning instead of a ticket
+	-- (no fine): 0.25 is one stop in four. 0: never. Never for a stolen car.
+	warning_chance = 0.25,
+
+	-- Tickets and warnings also come as a text on your phone.
+	ticket_texts = true,
+
+	-- A US speed limit sign next to the map while you drive on a road with a
+	-- limit. It flashes when the limit drops, and the number turns red while
+	-- you're over the limit by more than speed_slack_mph.
+	speed_sign = true,
+	-- Its size (1 = about two thirds of the map's height), and a nudge if your
+	-- map sits somewhere else: right / up, in hundredths of the screen height.
+	speed_sign_size = 1.0,
+	speed_sign_right = 0,
+	speed_sign_up = 0,
 }
 
 local function log(m: string)
@@ -95,6 +143,38 @@ local EXTREME = num("wanted_over_mph", 60, 0, 200) / MPH -- m/s, 0 = never
 local PATROLS = math.floor(num("extra_patrols", 4, 0, 12))
 local PAY = flag("pay_tickets", true)
 local OTHERS_EVERY = num("pull_over_others_every_s", 90, 0, 3600) -- 0 = never
+-- The settings added 2026-12-19 (one table: a script has room for only so many names).
+local OPT = {
+	peds = flag("hit_pedestrians", true),
+	wrong = flag("wrong_side", true),
+	dark = flag("no_headlights", true),
+	crash = flag("crashes", true),
+	stolen = flag("stolen_cars", true),
+	wanted_stolen = math.floor(num("wanted_if_stolen", 3, 0, 5)),
+	warning = num("warning_chance", 0.25, 0, 1),
+	texts = flag("ticket_texts", true),
+	sign = flag("speed_sign", true),
+	sign_size = num("speed_sign_size", 1, 0.5, 2),
+	sign_right = num("speed_sign_right", 0, -100, 100) / 100,
+	sign_up = num("speed_sign_up", 0, -100, 100) / 100,
+}
+-- The fines: SETTINGS.fines, each a whole number of dollars.
+local FINES: { [string]: number } = { red_light = 200, hit_pedestrian = 500, wrong_side = 250, no_headlights = 100, crash = 300, stolen_car = 1000 }
+do
+	local f = (SETTINGS :: any).fines
+	if type(f) == "table" then
+		for k, default in FINES do
+			local v = f[k]
+			if type(v) == "number" and v == v then
+				FINES[k] = math.floor(math.clamp(v, 0, 100000))
+			elseif v ~= nil then
+				log("setting fines." .. k .. " should be a number: using " .. default)
+			end
+		end
+	elseif f ~= nil then
+		log("setting fines should be a table: using the usual fines")
+	end
+end
 
 local POLL_S = 0.25
 local SPEED_HOLD_S = 2.0 -- speeding this long counts
@@ -131,7 +211,24 @@ local WANDER_V, WANDER_FLAGS = 15.0, 0x104083
 local ENTER_WARP_MS = 20000
 local VEHICLES = 2 -- _GET_ENTITIES_NEAR_POINT: vehicles
 local POLICE_CLASS = 18
-local RED_FINE = 200
+-- A high-risk stop (a stolen car).
+local HR = {
+	AIM_M = 7.0, -- the officer comes no nearer than this, gun on you
+	OUT_S = 30.0, -- to get out of the car once told
+	WAIT_S = 4.0, -- out of the car this long: the car is taken, the ticket written
+	K17 = 0x5875B5DC, -- the police service pistol (viDuty's units.luau)
+	UNARMED = 0x5595784F,
+	FULL_AUTO = 0xC6EE6B4C, -- joaat("FIRING_PATTERN_FULL_AUTO"), as viDuty's hold job
+	TAKE_M = 60.0, -- the taken car goes once you're this far from it and it's out of view
+	-- The stop under way: high-risk or not, the car you were stopped in, the order given,
+	-- the gun drawn again; the car being taken (once you've left it); the car you last drove.
+	on = false,
+	car = nil :: string?,
+	told = false,
+	redraw = false,
+	taken = nil :: string?,
+	last_car = nil :: string?,
+}
 -- Extra patrols (the way viDuty's backup units are made, live since 2026-12-11).
 -- Each patrol is the police of the area its road is in (2026-12-18 user: Hamlet's
 -- cars turned up everywhere): the game's map of police areas
@@ -1078,6 +1175,8 @@ local seen_red = false
 -- Seen by a police car that isn't behind you yet.
 type Pending = { cop: Cop, t: number }
 local pending: Pending? = nil -- the first red-light native answer, logged once
+-- A high-risk stop (stolen_cars): the car you were stopped in, and once you've left it
+-- the car being taken (it goes once you're far from it and it's out of view).
 
 -- The game's own police (live 2026-12-16: about ten officers came to a stop, and one
 -- kept following after it): during a stop what happens isn't reported as a crime
@@ -1187,15 +1286,17 @@ local function finish(why: string)
 	end
 	cop, offences, waiting = nil, {}, {}
 	speeding_for, worst_over = 0, 0
+	HR.on, HR.car = false, nil
 	boost_car = nil
 	cooldown = COOLDOWN_S
 	set_state("watch")
 end
 
-local function make_wanted(me: string, why: string)
+local function make_wanted(me: string, why: string, level: number?)
 	law_quiet(nil, false)
-	if WANTED > 0 and wanted_level(me) < WANTED then
-		call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", me, WANTED)
+	local want = level or WANTED
+	if want > 0 and wanted_level(me) < want then
+		call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", me, want)
 	end
 	log("wanted: " .. why)
 	notice("tip", nil, why, 5)
@@ -1224,8 +1325,30 @@ local function set_park_spot(c: Cop, me: string, mine: string, driving: boolean)
 	end
 end
 
+-- One offence of each kind a stop; speeding keeps your worst (live 2026-12-16: while
+-- the police car waited for you to pass it, every poll added another speeding line).
+local function add(kind: string, what: string, fine: number)
+	for _, o in offences do
+		if o.kind == kind then
+			if fine >= o.fine then
+				o.what, o.fine = what, fine
+			end
+			return
+		end
+	end
+	table.insert(offences, { kind = kind, what = what, fine = fine })
+end
+
 local function start_stop(me: string, mine: string, c: Cop)
 	cop = c
+	HR.car, HR.on, HR.told, HR.redraw = mine, false, false, false
+	if OPT.stolen then
+		local ok_s, stolen = call("VEHICLE::IS_VEHICLE_STOLEN", "h->b", mine)
+		if ok_s and stolen == true then
+			HR.on = true
+			add("stolen", "Driving a stolen car", FINES.stolen_car)
+		end
+	end
 	call("PED::SET_DRIVER_ABILITY", "h,f32->", c.driver, 1.0)
 	call("PED::SET_DRIVER_AGGRESSIVENESS", "h,f32->", c.driver, 1.0)
 	told_fight = false
@@ -1239,23 +1362,14 @@ local function start_stop(me: string, mine: string, c: Cop)
 	call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", c.driver, true)
 	lights(c.car, true)
 	call("TASK::TASK_VEHICLE_FOLLOW", "h,h,h,f32,i32,i32,b->", c.driver, c.car, mine, FOLLOW_V, FOLLOW_FLAGS, FOLLOW_GAP_M, false)
-	notice("big", "PULL OVER", "Police want you to stop. Pull over and wait.", 5)
+	if HR.on then
+		log("the car is marked stolen: a high-risk stop")
+		notice("big", "PULL OVER", "This car is reported stolen. Pull over, stop, and do as the officer says.", 6)
+	else
+		notice("big", "PULL OVER", "Police want you to stop. Pull over and wait.", 5)
+	end
 	stopped_for = 0
 	set_state("follow")
-end
-
--- One offence of each kind a stop; speeding keeps your worst (live 2026-12-16: while
--- the police car waited for you to pass it, every poll added another speeding line).
-local function add(kind: string, what: string, fine: number)
-	for _, o in offences do
-		if o.kind == kind then
-			if fine >= o.fine then
-				o.what, o.fine = what, fine
-			end
-			return
-		end
-	end
-	table.insert(offences, { kind = kind, what = what, fine = fine })
 end
 
 local function speeding_fine(over_mps: number): number
@@ -1322,6 +1436,154 @@ local function check_red(me: string, mine: string): boolean
 	waiting = still
 	return ran
 end
+
+local Drive = {} :: { setup: () -> (), forget: () -> (), check: (string, string, number) -> { Offence } }
+function Drive.setup()
+	-- The other offences (2026-12-19). The game keeps, for the player, the time since you
+	-- last hit someone on foot, hit a car, and drove against the traffic (PLAYER::
+	-- GET_TIME_SINCE_PLAYER_*: game time now minus a time it stamps on the player; handlers
+	-- and callees traced, the player index alone, no other pointer). A hit is a timer that
+	-- went back since the last poll; driving against the traffic keeps restamping it.
+	local PED_HIT_V = 6.0 -- hitting someone on foot counts going at least this fast (13 mph)
+	local CRASH_V, CRASH_LOOK_S = 11.0, 1.0 -- a crash counts going this fast (25 mph) in the second before it
+	local HIT_FRESH_MS = 1500 -- a timer this low that went back: it happened since the last poll
+	local EVENT_GAP_S = 3.0 -- one hit of a kind counted in this long
+	local WRONG_NOW_MS = 600 -- the against-traffic timer this low: on the wrong side now
+	local WRONG_V, WRONG_HOLD_S, WRONG_GAP_S = 9.0, 6.0, 0.75 -- that long in a row (short gaps forgiven)
+	-- Headlights: VEHICLE::_GET_HEADLIGHT_STATE reads the car's light setting (handler and
+	-- callee traced: a byte & 7 of the car's lights, 1 for no car). The setter's own code takes
+	-- 0 = the game's automatic lights, 2 = on, 3 = full beam; 1 is the only other: off. Which
+	-- one the player's own light switch sets is logged (live check), so only 1 counts here.
+	local LIGHTS_OFF = 1
+	local DARK_V, DARK_HOLD_S = 9.0, 8.0
+	local LIGHTS_EVERY_S = 1.0 -- the night and your lights are read this often
+	-- The other offences, watched each poll while you drive (see PED_HIT_V and on).
+	local player_id: number? = nil
+	local timers: { [string]: number } = {} -- each timer's last reading
+	local recent_v: { { number } } = {} -- your car's speed the last second: { seconds ago, m/s }
+	local wrong_for, wrong_gap = 0, 0
+	local dark_for, lights_look = 0, 0
+	local night, lights_state = false, -1
+	local lights_car, lights_told = "", -2 -- your car's light setting, logged when it changes
+
+	function Drive.forget()
+		timers, recent_v = {}, {}
+		wrong_for, wrong_gap, dark_for = 0, 0, 0
+	end
+
+	-- A player timer (ms): nil if it can't be read.
+	local function player_timer(name: string): number?
+		if player_id == nil then
+			local ok, id = call("PLAYER::PLAYER_ID", "->i32")
+			if not ok or type(id) ~= "number" then
+				return nil
+			end
+			player_id = id
+		end
+		local ok, t = call(name, "i32->i32", player_id)
+		return if ok and type(t) == "number" then t else nil
+	end
+
+	-- True when the timer went back since the last poll to a fresh time: it just happened.
+	local quiet: { [string]: number } = {} -- seconds before the next hit of a kind counts
+	local function just_happened(key: string, name: string): boolean
+		local t = player_timer(name)
+		if t == nil then
+			return false
+		end
+		local before = timers[key]
+		timers[key] = t
+		if before ~= nil and t >= 0 and t < before and t < HIT_FRESH_MS and (quiet[key] or 0) <= 0 then
+			quiet[key] = EVENT_GAP_S -- scraping along a car restamps it every frame: one crash
+			return true
+		end
+		return false
+	end
+
+	-- Your fastest speed over the last `window` seconds: a crash stops the car at once, so
+	-- it looks back a second; someone on foot barely slows it, so only to the poll before.
+	local function speed_before(window: number): number
+		local most = 0
+		for _, e in recent_v do
+			if e[1] <= window then
+				most = math.max(most, e[2])
+			end
+		end
+		return most
+	end
+
+	-- What happened this poll: a list of { kind, what, fine }.
+	function Drive.check(me: string, mine: string, dt: number): { Offence }
+		local found: { Offence } = {}
+		local v = speed(mine)
+		for k, q in quiet do
+			quiet[k] = q - dt
+		end
+		for _, e in recent_v do
+			e[1] += dt
+		end
+		while #recent_v > 0 and recent_v[1][1] > CRASH_LOOK_S do
+			table.remove(recent_v, 1)
+		end
+		table.insert(recent_v, { 0, v })
+		if OPT.peds and just_happened("ped", "PLAYER::GET_TIME_SINCE_PLAYER_HIT_PED") then
+			local before = speed_before(dt + 0.05)
+			log(string.format("you hit someone on foot at %s", say_speed(before)))
+			if before >= PED_HIT_V then
+				table.insert(found, { kind = "ped", what = "Hitting a pedestrian", fine = FINES.hit_pedestrian })
+			end
+		end
+		if OPT.crash and just_happened("car", "PLAYER::GET_TIME_SINCE_PLAYER_HIT_VEHICLE") then
+			local before = speed_before(CRASH_LOOK_S)
+			log(string.format("you crashed into a car at %s", say_speed(before)))
+			if before >= CRASH_V then
+				table.insert(found, { kind = "crash", what = "Careless driving: crashing into another car", fine = FINES.crash })
+			end
+		end
+		if OPT.wrong then
+			local t = player_timer("PLAYER::GET_TIME_SINCE_PLAYER_DROVE_AGAINST_TRAFFIC")
+			if t ~= nil and t >= 0 and t < WRONG_NOW_MS and v >= WRONG_V then
+				wrong_for += dt
+				wrong_gap = 0
+			elseif wrong_for > 0 then
+				wrong_gap += dt
+				if wrong_gap > WRONG_GAP_S then
+					wrong_for, wrong_gap = 0, 0
+				end
+			end
+			if wrong_for >= WRONG_HOLD_S then
+				if wrong_for - dt < WRONG_HOLD_S then
+					log(string.format("on the wrong side of the road for %.0f s", wrong_for))
+				end
+				table.insert(found, { kind = "wrong", what = "Driving on the wrong side of the road", fine = FINES.wrong_side })
+			end
+		end
+		if OPT.dark then
+			lights_look -= dt
+			if lights_look <= 0 then
+				lights_look = LIGHTS_EVERY_S
+				local ok_n, n = call("CLOCK::_IS_NIGHT_TIME", "->b")
+				night = ok_n and n == true
+				local ok_l, l = call("VEHICLE::_GET_HEADLIGHT_STATE", "h->i32", mine)
+				lights_state = if ok_l and type(l) == "number" then l else -1
+				if lights_car ~= mine or lights_told ~= lights_state then
+					lights_car, lights_told = mine, lights_state
+					log(string.format("your car's light setting: %d (%s)", lights_state, if night then "night" else "day"))
+				end
+			end
+			if night and lights_state == LIGHTS_OFF and v >= DARK_V then
+				dark_for += dt
+			else
+				dark_for = 0
+			end
+			if dark_for >= DARK_HOLD_S then
+				table.insert(found, { kind = "dark", what = "Driving without headlights at night", fine = FINES.no_headlights })
+			end
+		end
+		return found
+	end
+end
+Drive.setup()
 
 -- Extra patrols ------------------------------------------------------------
 
@@ -1918,6 +2180,632 @@ local function on_mission(dt: number): boolean
 	return mission_on
 end
 
+local Texts = { labelled = false } :: { labelled: boolean, setup: () -> (), label_all: () -> (), send: (string) -> () }
+function Texts.setup()
+	-- Phone texts (ticket_texts) ------------------------------------------------
+	-- Each ticket and warning also comes as a text: one of the game's message threads,
+	-- each message's label given our words (VISE::_SET_TEXT_LABEL) and the message
+	-- delivered (VISE::_ADD_TEXT_MESSAGE), as viDuty's Dispatch texts (live since
+	-- 2026-12-08). The thread: 63EEE180, Omar D.'s two texts from the Vice City airport
+	-- side job (read from the game's phone tables 2026-12-19): Jason's phone, no reply,
+	-- each message a label of its own, Omar in no other thread, and not viDuty's thread.
+	-- Once both are delivered the two are worded again, the newest last. The sender's
+	-- name label is read at run time (PERSCHAR::_GET_PERSCHAR_NAME) and called "Police";
+	-- the words name the police themselves too (a save that hasn't met Omar shows the
+	-- game's shared "Unknown", which is never renamed).
+	local TEXT_SENDER = 0xA2C69EF0
+	local TEXT_MESSAGES = { 0xE3BD4CB4, 0xEEB2534A } -- each its own label
+	local UNKNOWN_NAME = 0x0C7108C0
+	local text_name: number? = nil
+	local texts_off = not OPT.texts
+	local text_words: { string } = {}
+	local texts_sent = 0
+	local storage = (vise :: any).storage
+	local function stored(key: string): any
+		if type(storage) ~= "table" or type(storage.get) ~= "function" then
+			return nil
+		end
+		local ok, v = pcall(storage.get, key)
+		return if ok then v else nil
+	end
+	local function store(key: string, v: any)
+		if type(storage) == "table" and type(storage.set) == "function" then
+			pcall(storage.set, key, v)
+		end
+	end
+	do
+		local w, n = stored("text_words"), stored("texts_sent")
+		if type(w) == "table" then
+			for _, t in w do
+				if type(t) == "string" then
+					table.insert(text_words, t)
+				end
+			end
+		end
+		texts_sent = if type(n) == "number" then math.clamp(math.floor(n), 0, #TEXT_MESSAGES) else 0
+	end
+
+	local function set_label(label: number, text: string): boolean
+		local ok, set = call("VISE::_SET_TEXT_LABEL", "u32,str->b", label, text)
+		return ok and set == true
+	end
+
+	-- The sender's own name label, read once. None of its own: no texts.
+	local function text_name_ok(): boolean
+		if text_name ~= nil then
+			return true
+		end
+		local ok, label = call("PERSCHAR::_GET_PERSCHAR_NAME", "u32->u32", TEXT_SENDER)
+		if not ok or type(label) ~= "number" or label == 0 or label == UNKNOWN_NAME then
+			texts_off = true
+			log("ticket texts off: the text sender has no name of its own (" .. tostring(label) .. ")")
+			return false
+		end
+		text_name = label
+		return true
+	end
+
+	-- Every delivered message shows its words: the newest last.
+	function Texts.label_all()
+		if texts_off or texts_sent == 0 or not text_name_ok() then
+			return
+		end
+		set_label(text_name :: number, "Police")
+		for i = 1, texts_sent do
+			local words = text_words[#text_words - texts_sent + i]
+			if words ~= nil then
+				set_label(TEXT_MESSAGES[i], words)
+			end
+		end
+	end
+
+	function Texts.send(words: string)
+		if texts_off or not text_name_ok() then
+			return
+		end
+		if #words > 255 then -- a label holds at most 255 bytes (the words are plain ASCII)
+			words = string.sub(words, 1, 252) .. "..."
+		end
+		table.insert(text_words, words)
+		if texts_sent < #TEXT_MESSAGES then
+			local m = TEXT_MESSAGES[texts_sent + 1]
+			set_label(text_name :: number, "Police")
+			if not set_label(m, words) then
+				-- never delivered with the game's own words on it
+				texts_off = true
+				table.remove(text_words)
+				log("ticket texts off: the text's words weren't set")
+				return
+			end
+			local ok, added = call("VISE::_ADD_TEXT_MESSAGE", "u32->b", m)
+			if not ok or added ~= true then
+				texts_off = true
+				table.remove(text_words)
+				call("VISE::_CLEAR_TEXT_LABEL", "u32->b", m)
+				log("ticket texts off: the text wasn't added (" .. tostring(added) .. ")")
+				return
+			end
+			texts_sent += 1
+			log(string.format("ticket text %d delivered", texts_sent))
+		end
+		while #text_words > #TEXT_MESSAGES do
+			table.remove(text_words, 1)
+		end
+		Texts.label_all()
+		store("text_words", text_words)
+		store("texts_sent", texts_sent)
+	end
+end
+Texts.setup()
+
+-- The police of where you are, for the text: "Vice Beach Police", "Kelly County Sheriff".
+function HR.office_at(me: string): string
+	local x, y, z = position(me)
+	if x == nil then
+		return "Police"
+	end
+	local a = agency_at(x :: number, y :: number, z :: number)
+	return a.name .. (if string.find(a.name, "County", 1, true) then " Sheriff" else " Police")
+end
+
+-- The ticket, or now and then a warning (never for a stolen car): the notice, the
+-- money and the text.
+local function write_ticket(me: string)
+	local total, lines, whats = 0, {}, {}
+	for _, o in offences do
+		total += o.fine
+		table.insert(lines, o.what .. " ($" .. o.fine .. ")")
+		table.insert(whats, o.what)
+	end
+	local office = HR.office_at(me)
+	local car_taken = if HR.on then " The car has been taken from you." else ""
+	if not HR.on and OPT.warning > 0 and math.random() < OPT.warning then
+		log("warning, no ticket: " .. table.concat(whats, ", "))
+		notice("big", "WARNING", table.concat(whats, ", ") .. ". No fine this time.", 7)
+		Texts.send(office .. ": WARNING. " .. table.concat(whats, ". ") .. ". No fine this time.")
+		return
+	end
+	log("ticket $" .. total .. ": " .. table.concat(lines, ", "))
+	local paid = pay(total)
+	notice("big", "TICKET $" .. total, table.concat(lines, ", ") .. "." .. paid .. car_taken, 7)
+	Texts.send(string.format("%s: TICKET $%d. %s.%s%s", office, total, table.concat(lines, ". "), paid, car_taken))
+end
+
+-- A high-risk stop's officer: a gun in their hands (our patrols' officers come
+-- without one: the service pistol is given, VISE::_GIVE_ITEM_TO_PED as viDuty's units).
+function HR.arm(ped: string)
+	local _, best = call("WEAPON::GET_BEST_PED_WEAPON", "h,b,b->u32", ped, false, false)
+	if type(best) ~= "number" or best == 0 or best == HR.UNARMED then
+		local ok, given = call("VISE::_GIVE_ITEM_TO_PED", "h,u32,i32->i32", ped, HR.K17, 1)
+		log("the officer had no gun: a pistol given (" .. tostring(ok) .. ", " .. tostring(given) .. ")")
+		best = HR.K17
+	end
+	call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", ped, best, true, 0, false, false, 4)
+end
+function HR.holster(ped: string)
+	if valid(ped) then
+		call("WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,b,i32,b,b,i32->", ped, HR.UNARMED, true, 0, false, false, 4)
+	end
+end
+
+-- The car taken at a high-risk stop: you got back in it (wanted), or it goes once
+-- you're far from it and it's out of view.
+local function watch_taken(me: string, mine: string?, driving: boolean)
+	local car = HR.taken
+	if car == nil then
+		return
+	end
+	if not valid(car) then
+		HR.taken = nil
+	elseif driving and mine == car and state == "watch" then
+		HR.taken = nil
+		make_wanted(me, "You took the stolen car back from the police.", OPT.wanted_stolen)
+	elseif distance(car, me) > HR.TAKE_M and not entity_on_screen(car) then
+		HR.taken = nil
+		send_away(me, car, nil)
+		log("the stolen car was taken away")
+	end
+end
+
+
+local Sign = {} :: { setup: () -> (), build: () -> (), poll: (string, string?, boolean, boolean, number) -> (), draw: (number) -> (), hide: () -> () }
+function Sign.setup()
+	-- The speed limit sign (speed_sign) ----------------------------------------
+	-- A US speed limit sign (R2-1: white, a black border, SPEED LIMIT over the number)
+	-- right of the map, its bottom level with the map's bottom. Two pictures made
+	-- here at load (vise.gameui.picture_rgba): the sign with its words, and the ten
+	-- digits white on clear, each drawn tinted black (red over the limit). Drawn
+	-- once a game frame with script sprites (GRAPHICS::_DRAW_SCRIPT_SPRITE_WITH_UV,
+	-- live in the Bodycam mod): they last one frame.
+	-- Letters and digits are strokes (Highway Gothic is a stroke face): lines in a
+	-- box one unit high (y down), each glyph its width w.
+	local SIGN_W, SIGN_H = 160, 200 -- the sign picture, px (24 x 30 in: 6.67 px an inch)
+	local DIGIT_H, CELL_W, CELL_H = 66, 52, 78 -- a digit's height in sign px, its cell in the digit picture
+	local STROKE = 0.15 -- stroke width, of the glyph's height
+	-- Placement, in screen heights from the left and the bottom edge: the map's right
+	-- edge is 0.319 screen heights from the left, its bottom 0.025 from the bottom
+	-- (measured on a 1818 x 992 game picture with the car's map up).
+	local SIGN_LEFT, SIGN_BOTTOM, SIGN_TALL = 0.333, 0.025, 0.105
+	local SIGN_GRACE_S = 1.5 -- no limit this long (a junction): the sign goes
+	local FLASH_S, FLASH_STEP_S = 2.1, 0.3 -- the limit dropped: the sign flashes this long, on and off this often
+	local SPRITE_SIG = "u64,u32,f32,f32,f32,f32,f32,i32,i32,i32,i32,f32,f32,f32,f32->"
+	local SPRITE = "0x9F47B86CD5A28148" -- GRAPHICS::_DRAW_SCRIPT_SPRITE_WITH_UV
+	local FRAME_COUNT = "0x030EFF3E882056A7" -- MISC::GET_FRAME_COUNT
+	local SCREEN_SIZE = "0xB7AE79EB148BBA50" -- GRAPHICS::GET_ACTUAL_SCREEN_RESOLUTION
+
+	type Glyph = { w: number, lines: { { number } } }
+	local function arc(into: { number }, cx: number, cy: number, rx: number, ry: number, a0: number, a1: number)
+		local n = math.max(3, math.ceil(math.abs(a1 - a0) / 10))
+		for i = 0, n do
+			local a = math.rad(a0 + (a1 - a0) * i / n)
+			table.insert(into, cx + rx * math.cos(a))
+			table.insert(into, cy + ry * math.sin(a))
+		end
+	end
+	-- A stroke's centre line: points, then parts: { cx, cy, rx, ry, a0, a1 } an arc
+	-- (degrees, 0 right, 90 down), { x, y } a point.
+	local function path(pts: { number }, ...: { number }): { number }
+		local out = table.clone(pts)
+		for _, part in { ... } do
+			if #part == 6 then
+				arc(out, part[1], part[2], part[3], part[4], part[5], part[6])
+			else
+				table.insert(out, part[1])
+				table.insert(out, part[2])
+			end
+		end
+		return out
+	end
+	local T, B = STROKE / 2, 1 - STROKE / 2 -- the top and bottom stroke centres
+	local GLYPHS: { [string]: Glyph } = {}
+	do
+		local h = T
+		local function g(ch: string, w: number, lines: { { number } })
+			GLYPHS[ch] = { w = w, lines = lines }
+		end
+		-- Letters (width, then each stroke's centre line).
+		g("S", 0.56, { path({}, { 0.28, 0.272, 0.19, 0.197, -25, -270 }, { 0.28, 0.7, 0.205, 0.225, -90, 155 }) })
+		g("P", 0.56, { path({ h, B, h, T, 0.25, T }, { 0.25, 0.3175, 0.235, 0.2425, -90, 90 }, { h, 0.56 }) })
+		g("E", 0.5, { { 0.5 - h, T, h, T, h, B, 0.5 - h, B }, { h, 0.5, 0.5 - h - 0.04, 0.5 } })
+		g("D", 0.58, { path({ h, T, 0.265, T }, { 0.265, 0.5, 0.24, 0.5 - T, -90, 90 }, { h, B }, { h, T }) })
+		g("L", 0.48, { { h, T, h, B, 0.48 - h, B } })
+		g("I", 0.15, { { h, T, h, B } })
+		g("M", 0.72, { { h, B, h, T, 0.36, 0.72, 0.72 - h, T, 0.72 - h, B } })
+		g("T", 0.6, { { h, T, 0.6 - h, T }, { 0.3, T, 0.3, B } })
+		-- Digits.
+		g("0", 0.6, { path({}, { 0.3, 0.3, 0.225, 0.225, 180, 360 }, { 0.3, 0.7, 0.225, 0.225, 0, 180 }, { h, 0.3 }) })
+		g("1", 0.36, { { 0.06, 0.2, 0.285, T, 0.285, B } })
+		g("2", 0.6, { path({}, { 0.3, 0.29, 0.225, 0.215, -170, 20 }, { h, B }, { 0.6 - h, B }) })
+		g("3", 0.6, { path({}, { 0.3, 0.28, 0.2, 0.205, -160, 90 }, { 0.3, 0.705, 0.225, 0.22, -90, 160 }) })
+		g("4", 0.6, { { 0.42, B, 0.42, T, h, 0.68, 0.6 - h, 0.68 } })
+		g("5", 0.6, { path({ 0.6 - h, T, 0.1, T, 0.085, 0.45 }, { 0.3, 0.67, 0.225, 0.255, -125, 150 }) })
+		g("6", 0.6, { path({}, { 0.3, 0.67, 0.225, 0.255, 0, 360 }), path({ h, 0.67 }, { 0.3, 0.4, 0.225, 0.325, 180, 320 }) })
+		g("7", 0.6, { { h, T, 0.6 - h, T, 0.2, B } })
+		g("8", 0.6, { path({}, { 0.3, 0.275, 0.19, 0.2, 0, 360 }), path({}, { 0.3, 0.7, 0.225, 0.225, 0, 360 }) })
+		g("9", 0.6, { path({}, { 0.3, 0.33, 0.225, 0.255, 0, 360 }), path({ 0.6 - h, 0.33 }, { 0.3, 0.6, 0.225, 0.325, 0, 140 }) })
+	end
+
+	-- A glyph's strokes as segments in picture px: { x1, y1, x2, y2 } with a box to skip by.
+	-- { x1, y1, x2, y2, box left, top, right, bottom, end 1 square, end 2 square (1 or 0) }.
+	-- A stroke's free ends and its right-angle corners are square; other corners and
+	-- where it bends gently (a curve drawn as short lines) are round, so curves stay smooth.
+	type Seg = { number }
+	local function segments(ch: string, x0: number, y0: number, size: number, into: { Seg })
+		local gl = GLYPHS[ch]
+		for _, line in gl.lines do
+			local n = #line // 2 -- points
+			local closed = math.abs(line[1] - line[n * 2 - 1]) < 1e-4 and math.abs(line[2] - line[n * 2]) < 1e-4
+			-- how sharply the line turns at point k (1-based), in degrees; 180 at a free end
+			local function turn(k: number): number
+				if k <= 1 or k >= n then
+					if not closed then
+						return 180
+					end
+					k = n -- the start and the end are the same point
+				end
+				local nxt = if k == n then 2 else k + 1
+				local ax, ay = line[k * 2 - 1] - line[(k - 1) * 2 - 1], line[k * 2] - line[(k - 1) * 2]
+				local bx, by = line[nxt * 2 - 1] - line[k * 2 - 1], line[nxt * 2] - line[k * 2]
+				local la, lb = math.sqrt(ax * ax + ay * ay), math.sqrt(bx * bx + by * by)
+				if la < 1e-6 or lb < 1e-6 then
+					return 0
+				end
+				return math.deg(math.acos(math.clamp((ax * bx + ay * by) / (la * lb), -1, 1)))
+			end
+			-- square: a free end (180) or a right-angle corner; round: anything else
+			local function square(t: number): number
+				return if t >= 179 or (t > 80 and t < 100) then 1 else 0
+			end
+			local pad = STROKE * size
+			for k = 1, n - 1 do
+				local ax, ay = x0 + line[k * 2 - 1] * size, y0 + line[k * 2] * size
+				local bx, by = x0 + line[k * 2 + 1] * size, y0 + line[k * 2 + 2] * size
+				table.insert(into, { ax, ay, bx, by, math.min(ax, bx) - pad, math.min(ay, by) - pad, math.max(ax, bx) + pad,
+					math.max(ay, by) + pad, square(turn(k)), square(turn(k + 1)) })
+			end
+		end
+	end
+	-- How much of the pixel at (px, py) (its centre) the strokes cover, 0..1, anti-aliased
+	-- over one pixel.
+	-- Segments bucketed by 8 px squares of the picture, so a pixel only looks at the few
+	-- strokes near it (VISE stops a tick that runs too long).
+	type Grid = { cols: number, cells: { [number]: { Seg } } }
+	local GRID_PX = 8
+	local function grid_of(segs: { Seg }, w: number): Grid
+		local cols = math.ceil(w / GRID_PX)
+		local cells: { [number]: { Seg } } = {}
+		for _, sg in segs do
+			for gy = math.max(0, math.floor(sg[6] / GRID_PX)), math.floor(sg[8] / GRID_PX) do
+				for gx = math.max(0, math.floor(sg[5] / GRID_PX)), math.min(cols - 1, math.floor(sg[7] / GRID_PX)) do
+					local k = gy * cols + gx
+					local list = cells[k]
+					if list == nil then
+						list = {}
+						cells[k] = list
+					end
+					table.insert(list, sg)
+				end
+			end
+		end
+		return { cols = cols, cells = cells }
+	end
+	local function coverage(grid: Grid, px: number, py: number, half: number): number
+		local segs = grid.cells[(py // GRID_PX) * grid.cols + (px // GRID_PX)]
+		if segs == nil then
+			return 0
+		end
+		local best = math.huge
+		for _, s in segs do
+			if px >= s[5] and px <= s[7] and py >= s[6] and py <= s[8] then
+				local dx, dy = s[3] - s[1], s[4] - s[2]
+				local len = math.sqrt(dx * dx + dy * dy)
+				local d
+				if len < 1e-6 then
+					d = math.sqrt((px - s[1]) ^ 2 + (py - s[2]) ^ 2) - half
+				else
+					local ux, uy = dx / len, dy / len
+					local rx, ry = px - s[1], py - s[2]
+					local along = rx * ux + ry * uy
+					local across = math.abs(rx * uy - ry * ux)
+					-- past an end: a square end reaches half a stroke further, a round one is a half disc
+					local past = if along < 0 then -along elseif along > len then along - len else 0
+					local square = if along < 0 then s[9] == 1 else s[10] == 1
+					if past <= 0 then
+						d = across - half
+					elseif square then
+						d = math.max(past, across) - half
+					else
+						d = math.sqrt(past * past + across * across) - half
+					end
+				end
+				if d < best then
+					best = d
+				end
+			end
+		end
+		return math.clamp(0.5 - best, 0, 1)
+	end
+	local function word_width(word: string, size: number, gap: number): number
+		local w = 0
+		for i = 1, #word do
+			w += GLYPHS[string.sub(word, i, i)].w * size + (if i > 1 then gap * size else 0)
+		end
+		return w
+	end
+	local function word_segments(word: string, cx: number, top: number, size: number, gap: number, into: { Seg })
+		local x = cx - word_width(word, size, gap) / 2
+		for i = 1, #word do
+			local ch = string.sub(word, i, i)
+			segments(ch, x, top, size, into)
+			x += (GLYPHS[ch].w + gap) * size
+		end
+	end
+
+	-- The pictures, made a few rows a poll (no hitch): the sign, then the digits.
+	type Pic = { name: string, w: number, h: number, buf: buffer, row: number, key: string?, hash: number }
+	local sign_pic: Pic? = nil
+	local digit_pic: Pic? = nil
+	local sign_failed: string? = nil -- why the sign can't be shown, once known
+	local ROWS_PX = 2000 -- pixels made a poll (about 25 polls in all)
+	local sign_grid: Grid? = nil
+	local digit_grid: Grid? = nil
+	local function new_pic(name: string, w: number, h: number): Pic
+		return { name = name, w = w, h = h, buf = buffer.create(w * h * 4), row = 0, key = nil, hash = vise.joaat(name) }
+	end
+	local function put(p: Pic, x: number, y: number, r: number, g: number, b: number, a: number)
+		local o = (y * p.w + x) * 4
+		buffer.writeu8(p.buf, o, r)
+		buffer.writeu8(p.buf, o + 1, g)
+		buffer.writeu8(p.buf, o + 2, b)
+		buffer.writeu8(p.buf, o + 3, a)
+	end
+	-- The sign: a rounded white board (1.5 in corners), a black border band inset a
+	-- little, SPEED and LIMIT in black.
+	local function sign_pixel(x: number, y: number): (number, number, number, number)
+		local px, py = x + 0.5, y + 0.5
+		local function round_box(inset: number, radius: number): number
+			-- distance outside a rounded box inset from the picture's edges (negative inside)
+			local hw, hh = SIGN_W / 2 - inset, SIGN_H / 2 - inset
+			local qx, qy = math.abs(px - SIGN_W / 2) - (hw - radius), math.abs(py - SIGN_H / 2) - (hh - radius)
+			local ox, oy = math.max(qx, 0), math.max(qy, 0)
+			return math.sqrt(ox * ox + oy * oy) + math.min(math.max(qx, qy), 0) - radius
+		end
+		local board = math.clamp(0.5 - round_box(0.5, 11), 0, 1)
+		if board <= 0 then
+			return 0, 0, 0, 0
+		end
+		-- the black band: inside the inset-4 box, outside the inset-10 box
+		local band = math.clamp(0.5 - round_box(4, 8), 0, 1) * math.clamp(0.5 + round_box(10, 3), 0, 1)
+		local ink = math.max(band, coverage(sign_grid :: Grid, px, py, STROKE * 26.7 / 2))
+		local v = math.floor((1 - ink) * 255 + 0.5)
+		return v, v, v, math.floor(board * 255 + 0.5)
+	end
+	local function digit_pixel(x: number, y: number): (number, number, number, number)
+		local a = coverage(digit_grid :: Grid, x + 0.5, y + 0.5, STROKE * DIGIT_H / 2)
+		return 255, 255, 255, math.floor(a * 255 + 0.5)
+	end
+	local function sign_setup()
+		sign_pic = new_pic("sorryofficer_sign", SIGN_W, SIGN_H)
+		digit_pic = new_pic("sorryofficer_digits", CELL_W * 10, CELL_H)
+		local letter = 26.7 -- 4 in letters
+		local words: { Seg } = {}
+		word_segments("SPEED", SIGN_W / 2, 16.7, letter, 0.16, words)
+		word_segments("LIMIT", SIGN_W / 2, 53.3, letter, 0.16, words)
+		sign_grid = grid_of(words, SIGN_W)
+		local digits: { Seg } = {}
+		for d = 0, 9 do
+			local w = GLYPHS[tostring(d)].w * DIGIT_H
+			segments(tostring(d), d * CELL_W + (CELL_W - w) / 2, (CELL_H - DIGIT_H) / 2, DIGIT_H, digits)
+		end
+		digit_grid = grid_of(digits, CELL_W * 10)
+	end
+	-- A little more of the pictures; true once both are up.
+	local function sign_build(): boolean
+		local budget = ROWS_PX
+		for _, p in { sign_pic :: Pic, digit_pic :: Pic } do
+			if p.key ~= nil then
+				continue
+			end
+			while p.row < p.h and budget > 0 do
+				for x = 0, p.w - 1 do
+					local r, g, b, a
+					if p == sign_pic then
+						r, g, b, a = sign_pixel(x, p.row)
+					else
+						r, g, b, a = digit_pixel(x, p.row)
+					end
+					put(p, x, p.row, r, g, b, a)
+				end
+				p.row += 1
+				budget -= p.w
+			end
+			if p.row < p.h then
+				return false
+			end
+			local gameui = (vise :: any).gameui
+			if type(gameui) ~= "table" or type(gameui.picture_rgba) ~= "function" then
+				sign_failed = "this VISE can't make pictures (vise.gameui.picture_rgba, VISE v0.6.2 or newer)"
+				return false
+			end
+			local ok, key, why = pcall(gameui.picture_rgba, p.name, p.w, p.h, p.buf)
+			if not ok or type(key) ~= "string" then
+				sign_failed = "the picture wasn't made (" .. tostring(if ok then why else key) .. ")"
+				return false
+			end
+			p.key = key
+			if p == digit_pic then
+				log("speed limit sign ready")
+			end
+			if budget <= 0 then
+				return false
+			end
+		end
+		return true
+	end
+
+	-- What the sign shows, set each poll; drawn each frame.
+	local sign_limit = 0 -- the number shown (mph or km/h); 0: none
+	local sign_over = false
+	local sign_gone_for = 0 -- seconds without a limit
+	local flash_t = 0
+	local last_frame: number? = nil
+	local aspect, aspect_look = 16 / 9, 0
+	local draw_fails = 0
+
+	-- The sign's number for a limit in m/s: mph to the nearest 5, km/h to the nearest 10.
+	local function sign_number(limit: number): number
+		if METRIC then
+			return math.floor(limit * 3.6 / 10 + 0.5) * 10
+		end
+		return math.floor(limit * MPH / 5 + 0.5) * 5
+	end
+
+	-- Each poll: the road's limit for the car you drive, and whether you're over it.
+	-- Each tick until the pictures are up (a little at a time).
+	local sign_ready = false
+	function Sign.build()
+		if sign_ready or sign_failed ~= nil then
+			return
+		end
+		if sign_pic == nil then
+			sign_setup()
+		end
+		sign_ready = sign_build()
+		if sign_failed ~= nil then
+			log("no speed limit sign: " .. sign_failed)
+		end
+	end
+
+	function Sign.poll(me: string, mine: string?, driving: boolean, hide: boolean, dt: number)
+		if not sign_ready then
+			return
+		end
+		aspect_look -= dt
+		if aspect_look <= 0 then
+			aspect_look = 5
+			local bw, bh = buffer.create(8), buffer.create(8)
+			if call(SCREEN_SIZE, "buf,buf->", bw, bh) then
+				local w, h = buffer.readi32(bw, 0), buffer.readi32(bh, 0)
+				if w >= 320 and h >= 200 and w <= 16384 and h <= 16384 and math.abs(w / h - aspect) > 0.001 then
+					aspect = w / h
+					log(string.format("screen %d x %d: the sign is placed for that", w, h))
+				end
+			end
+		end
+		local limit: number? = nil
+		if driving and not hide and mine ~= nil then
+			local ok, l = call("VEHICLE::_GET_SEGMENT_SPEED_LIMIT_FOR_VEHICLE", "h,b->f32", mine, false)
+			if ok and type(l) == "number" and l >= 2 and l <= 60 then
+				limit = l
+			end
+		end
+		if limit == nil then
+			sign_gone_for += dt
+			if sign_gone_for >= SIGN_GRACE_S or hide or not driving then
+				sign_limit, sign_over, flash_t = 0, false, 0
+			end
+			return
+		end
+		sign_gone_for = 0
+		local n = sign_number(limit :: number)
+		if sign_limit > 0 and n < sign_limit then
+			flash_t = FLASH_S
+		end
+		if n ~= sign_limit then
+			log(string.format("speed limit sign: %d %s", n, if METRIC then "km/h" else "mph"))
+		end
+		sign_limit = n
+		sign_over = speed(mine :: string) - (limit :: number) > SLACK
+	end
+
+	local function sprite(p: Pic, u1: number, v1: number, u2: number, v2: number, x: number, y: number, w: number, h: number,
+		r: number, g: number, b: number, a: number)
+		if draw_fails >= 20 then
+			return
+		end
+		if not call(SPRITE, SPRITE_SIG, p.key, p.hash, x, y, w, h, 0, r, g, b, a, u1, v1, u2, v2) then
+			draw_fails += 1
+			if draw_fails == 20 then
+				log("no speed limit sign: the game takes no sprites")
+			end
+		end
+	end
+
+	-- Once a game frame: the sign and its number.
+	function Sign.draw(dt: number)
+		flash_t = math.max(0, flash_t - dt)
+		if sign_limit <= 0 or not sign_ready then
+			return
+		end
+		local sp, dp = sign_pic :: Pic, digit_pic :: Pic
+		if sp.key == nil or dp.key == nil then
+			return
+		end
+		local ok_f, frame = call(FRAME_COUNT, "->i32")
+		if ok_f and frame == last_frame then
+			return
+		end
+		last_frame = if ok_f and type(frame) == "number" then frame else nil
+		local alpha = if flash_t > 0 and math.floor(flash_t / FLASH_STEP_S) % 2 == 1 then 70 else 255
+		-- Screen units: x and w are of the width, y and h of the height.
+		local tall = SIGN_TALL * OPT.sign_size
+		local wide = tall * SIGN_W / SIGN_H
+		local left = SIGN_LEFT + OPT.sign_right
+		local cx = (left + wide / 2) / aspect
+		local cy = 1 - SIGN_BOTTOM - OPT.sign_up - tall / 2
+		local sw = wide / aspect
+		sprite(sp, 0.5 / SIGN_W, 0.5 / SIGN_H, 1 - 0.5 / SIGN_W, 1 - 0.5 / SIGN_H, cx, cy, sw, tall, 255, 255, 255, alpha)
+		-- The number: 10 in digits, their tops 14 in down the 30 in sign.
+		local s = tostring(sign_limit)
+		local gap = 0.1 * DIGIT_H
+		local total = 0
+		for i = 1, #s do
+			total += GLYPHS[string.sub(s, i, i)].w * DIGIT_H + (if i > 1 then gap else 0)
+		end
+		local x = SIGN_W / 2 - total / 2
+		local mid_y = 100 + DIGIT_H / 2
+		local r, g, b = 0, 0, 0
+		if sign_over then
+			r, g, b = 200, 16, 24
+		end
+		for i = 1, #s do
+			local d = tonumber(string.sub(s, i, i)) :: number
+			local w = GLYPHS[tostring(d)].w * DIGIT_H
+			local mid_x = x + w / 2
+			x += w + gap
+			local u1 = (d * CELL_W + 0.5) / (CELL_W * 10)
+			local u2 = ((d + 1) * CELL_W - 0.5) / (CELL_W * 10)
+			sprite(dp, u1, 0.5 / CELL_H, u2, 1 - 0.5 / CELL_H,
+				cx + (mid_x / SIGN_W - 0.5) * sw, cy + (mid_y / SIGN_H - 0.5) * tall,
+				sw * CELL_W / SIGN_W, tall * CELL_H / SIGN_H, r, g, b, alpha)
+		end
+	end
+	function Sign.hide()
+		sign_limit = 0
+	end
+end
+Sign.setup()
+
 local function tick(dt: number)
 	if cooldown > 0 then
 		cooldown -= dt
@@ -1925,6 +2813,7 @@ local function tick(dt: number)
 	state_t += dt
 	local ok_me, me = call("PLAYER::PLAYER_PED_ID", "->h")
 	if not ok_me or not valid(me) then
+		Sign.hide()
 		return
 	end
 	last_me = me
@@ -1935,10 +2824,12 @@ local function tick(dt: number)
 			finish("a mission started")
 		end
 		pending, offences, speeding_for, waiting = nil, {}, 0, {}
+		Drive.forget()
 		end_other("a mission started")
 	end
 	patrols(me, dt, if cop ~= nil then (cop :: Cop).car else nil, mission)
 	if mission then
+		Sign.poll(me, nil, false, true, dt)
 		return
 	end
 	local a = after
@@ -1955,16 +2846,32 @@ local function tick(dt: number)
 	end
 	local ok_car, mine = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
 	local driving = ok_car and valid(mine) and driver_of(mine) == me
-	others(me, if ok_car and valid(mine) then mine else nil, dt)
+	local in_car = ok_car and valid(mine)
+	Sign.poll(me, if in_car then mine else nil, driving, false, dt)
+	others(me, if in_car then mine else nil, dt)
+	if not Texts.labelled then
+		Texts.labelled = true
+		Texts.label_all() -- labels are gone after a reload: the delivered texts get their words back
+	end
+	if driving and mine ~= HR.last_car then
+		HR.last_car = mine
+		if OPT.stolen then
+			local ok_s, stolen = call("VEHICLE::IS_VEHICLE_STOLEN", "h->b", mine)
+			log("you drive a car; marked stolen: " .. (if ok_s then tostring(stolen) else "?"))
+		end
+	end
+	watch_taken(me, if in_car then mine else nil, driving)
 
 	if state == "watch" then
 		if not driving or on_duty or cooldown > 0 or is_police_car(mine) or wanted_level(me) > 0 then
 			speeding_for, waiting = 0, {}
+			Drive.forget()
 			return
 		end
 		local sped = WATCH_SPEED and check_speed(mine, dt)
 		local ran = WATCH_RED and check_red(me, mine)
-		if sped or ran then
+		local more = Drive.check(me, mine, dt)
+		if sped or ran or #more > 0 then
 			local c = if pending ~= nil then (pending :: Pending).cop else watching_cop(me, mine)
 			if c ~= nil then
 				if sped and EXTREME > 0 and worst_over >= EXTREME then
@@ -1974,10 +2881,13 @@ local function tick(dt: number)
 					return
 				end
 				if ran then
-					add("red", "Running a red light", RED_FINE)
+					add("red", "Running a red light", FINES.red_light)
 				end
 				if sped then
 					add("speed", "Speeding: " .. say_speed(worst_speed) .. " in a " .. say_speed(worst_limit) .. " zone", speeding_fine(worst_over))
+				end
+				for _, o in more do
+					add(o.kind, o.what, o.fine)
 				end
 				if pending == nil then
 					pending = { cop = c, t = 0 }
@@ -2076,7 +2986,7 @@ local function tick(dt: number)
 		elseif state_t > COMPLY_S or (state_t > FOLLOW_GRACE_S and gap > ESCAPE_M and v > FLEE_V) then
 			log(string.format("didn't stop: %.0f s after the lights, %.0f m from the police car, %.1f m/s", state_t, gap, v))
 			release(c)
-			make_wanted(me, "You didn't stop for the police.")
+			make_wanted(me, "You didn't stop for the police.", if HR.on then OPT.wanted_stolen else nil)
 			finish("drove off")
 		end
 		return
@@ -2114,7 +3024,11 @@ local function tick(dt: number)
 		log(string.format("you moved %.0f m from where you stopped (%s, %.1f m/s); %s",
 			moved, if driving then "in the car" else "on foot", if driving then speed(mine) else speed(me), what))
 		release(c)
-		make_wanted(me, "You drove off during a traffic stop.")
+		if HR.on then
+			HR.holster(c.driver)
+		end
+		make_wanted(me, if driving then "You drove off during a traffic stop." else "You ran off during a traffic stop.",
+			if HR.on then OPT.wanted_stolen else nil)
 		finish("drove off during the stop")
 		return
 	end
@@ -2148,24 +3062,57 @@ local function tick(dt: number)
 	elseif state == "halt" then
 		if speed(c.car) < STOPPED_V or state_t > 8 then
 			call("TASK::TASK_LEAVE_VEHICLE", "h,h,i32,h,u64,i32->", c.driver, c.car, 0, string.rep("\0", 16), 0, 0)
-			set_state("walk")
+			set_state(if HR.on then "aim" else "walk")
 		end
 	elseif state == "walk" then
 		if state_t > 1.5 and state_t - dt <= 1.5 then
 			call("TASK::TASK_GO_TO_ENTITY", "h,h,i32,f32,f32->", c.driver, me, -1, 1.5, 1.0)
 		end
 		if (state_t > 1.5 and distance(c.driver, me) < WINDOW_M) or state_t > WALK_GIVE_UP_S then
-			local total, lines = 0, {}
-			for _, o in offences do
-				total += o.fine
-				table.insert(lines, o.what .. " ($" .. o.fine .. ")")
-			end
-			log("ticket $" .. total .. ": " .. table.concat(lines, ", "))
-			notice("big", "TICKET $" .. total, table.concat(lines, ", ") .. "." .. pay(total), 7)
+			write_ticket(me)
+			set_state("ticket")
+		end
+	elseif state == "aim" then
+		-- A high-risk stop: the officer, gun drawn, comes no nearer than HR.AIM_M and
+		-- orders you out. Out: wait by the car. Not out in HR.OUT_S: wanted.
+		if state_t > 1.5 and not HR.told then
+			HR.told = true
+			HR.arm(c.driver)
+			call("TASK::TASK_GO_TO_ENTITY_WHILE_AIMING_AT_ENTITY", "h,h,h,f32,f32,i32,i32,u32->", c.driver, me, me, 1.0, HR.AIM_M, 0, 0, HR.FULL_AUTO)
+			notice("big", "GET OUT OF THE CAR", "Slowly. Leave the car and wait by it.", 6)
+			log("high-risk stop: the officer orders you out")
+		elseif HR.told and not HR.redraw and state_t > 3.5 then
+			HR.redraw = true -- a given pistol lands a moment later
+			HR.arm(c.driver)
+		end
+		if HR.told and not in_car then
+			log(string.format("you got out (%.0f s after the order)", state_t - 1.5))
+			set_state("out")
+		elseif state_t > HR.OUT_S + 1.5 then
+			release(c)
+			HR.holster(c.driver)
+			make_wanted(me, "You didn't get out for the police.", OPT.wanted_stolen)
+			finish("you didn't get out")
+			return
+		end
+	elseif state == "out" then
+		if in_car and mine == HR.car then
+			release(c)
+			HR.holster(c.driver)
+			make_wanted(me, "You got back in the stolen car.", OPT.wanted_stolen)
+			finish("you got back in the stolen car")
+			return
+		elseif state_t > HR.WAIT_S then
+			HR.taken = HR.car
+			write_ticket(me)
+			HR.holster(c.driver)
 			set_state("ticket")
 		end
 	elseif state == "ticket" then
 		if state_t > TICKET_S then
+			if HR.on then
+				HR.holster(c.driver)
+			end
 			call("TASK::TASK_ENTER_VEHICLE", "h,h,i32,i32,f32,i32->", c.driver, c.car, ENTER_WARP_MS, -1, 1.0, 0)
 			set_state("leave")
 		end
@@ -2190,6 +3137,10 @@ vise.on_tick(function(dt: number)
 			boost_car = nil
 		end
 	end
+	if OPT.sign then
+		Sign.build()
+		Sign.draw(dt)
+	end
 	since_poll += dt
 	if since_poll < POLL_S then
 		return
@@ -2209,6 +3160,10 @@ vise.on_unload(function(why: string)
 	end
 end)
 
-log(string.format("watching for%s%s; police see %d m; drive off = wanted %d",
+log(string.format("watching for%s%s%s%s%s%s; police see %d m; drive off = wanted %d",
 	if WATCH_SPEED then " speeding (slack " .. math.floor(SLACK * MPH + 0.5) .. " mph)" else "",
-	if WATCH_RED then " red lights" else "", SEE_M, WANTED) .. "; extra patrols " .. PATROLS)
+	if WATCH_RED then " red lights" else "", if OPT.peds then " hitting people" else "",
+	if OPT.wrong then " wrong side" else "", if OPT.dark then " no lights" else "",
+	if OPT.crash then " crashes" else "", SEE_M, WANTED) .. "; extra patrols " .. PATROLS
+	.. string.format("; stolen cars %s; warnings %d%%; texts %s; sign %s", if OPT.stolen then "high-risk" else "off",
+		math.floor(OPT.warning * 100 + 0.5), if OPT.texts then "on" else "off", if OPT.sign then "on" else "off"))

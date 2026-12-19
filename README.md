@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>Police in GTA VI pull you over for speeding and running red lights.</b><br>
+  <b>Police in GTA VI pull you over for speeding, red lights and bad driving.</b><br>
   Pull over and take the ticket, or drive off and be wanted.
 </p>
 
@@ -23,6 +23,10 @@ its lights and siren on and follows you. Pull over and stop: the police car
 parks behind you, the officer walks up to your window and writes you a ticket,
 then drives on. Drive off instead and you're wanted. The fine comes out of your
 cash.
+
+Now and then the officer lets you off with a warning. Every ticket and warning
+also comes as a text on your phone, and a speed limit sign next to the map shows
+the limit of the road you're on.
 
 Police pull over other drivers they see speeding too.
 
@@ -53,8 +57,16 @@ To take it out again, delete `sorryofficer.luau`.
   Drive past one going the same way and you've gone through the red. Turning at
   a light never counts, and a red light with no car waiting at it can't be seen.
 
+- **Hitting someone on foot** with your car, going 13 mph or more.
+- **Driving on the wrong side of the road** (against the traffic) for 6 seconds
+  in a row. A quick overtake doesn't count.
+- **Driving at night with your headlights switched off**, for 8 seconds.
+- **Crashing into another car** at 25 mph or more. A bump at low speed doesn't
+  count, and neither does someone driving into you while you wait.
+
 A police car has to be within `police_see_m` to see it. Going far over the
-limit (`wanted_over_mph`) skips the stop: you're wanted straight away.
+limit (`wanted_over_mph`) skips the stop: you're wanted straight away. Each
+offence can be switched off, and each fine changed, in the settings.
 
 ## A traffic stop
 
@@ -65,8 +77,10 @@ limit (`wanted_over_mph`) skips the stop: you're wanted straight away.
    you're free to go.
 3. The officer gets out, walks to your window and writes a **ticket** listing
    what you did and the fine: $75 to $450 for speeding (by how far over),
-   $200 for a red light. The fine is taken from your cash, and from your bank
-   when your cash isn't enough (`pay_tickets`).
+   $200 for a red light, $500 for hitting someone, $250 for the wrong side,
+   $100 for no headlights, $300 for a crash. The fine is taken from your cash,
+   and from your bank when your cash isn't enough (`pay_tickets`). One stop in
+   four (`warning_chance`) you get a **warning** instead: no fine.
 4. The officer gets back in and drives on. Once you have the ticket you may
    drive on too.
 
@@ -76,6 +90,34 @@ game itself makes you wanted during a stop, its own police take over.
 
 Nothing happens while you're already wanted, driving a police car, or on duty
 in viDuty.
+
+## A stolen car
+
+If the game marks the car you're stopped in as stolen, the stop is
+**high-risk**. Stop as usual; the officer gets out with a gun drawn, keeps their
+distance and orders you out. Get out within 30 seconds and wait by the car: the
+car is taken from you and you're fined $1000 on top of the rest. Drive off,
+stay in the car, or get back in it, and you get the wanted level set by
+`wanted_if_stolen`. You never get a warning in a stolen car.
+
+## Ticket texts
+
+Each ticket and warning also arrives on your phone as a text from **Police**,
+naming the police of the area, what you did, the fine and what you paid. The
+texts use the thread of one of the game's side-job contacts (Omar D. from the
+Vice City airport job, Jason's phone); the phone keeps your last two. Set
+`ticket_texts = false` to turn them off.
+
+## The speed limit sign
+
+While you drive on a road with a speed limit, a US speed limit sign sits just
+right of the map, its bottom level with the map's bottom. It shows the game's
+own limit for the road, rounded to 5 mph (10 km/h with `metric = true`). It
+flashes when the limit drops, and the number turns red while you're over the
+limit by more than `speed_slack_mph`. It's hidden on foot, on roads without a
+limit and during missions. If your map sits somewhere else, move the sign with
+`speed_sign_right` and `speed_sign_up`, or resize it with `speed_sign_size`.
+Set `speed_sign = false` to turn it off. The sign needs VISE **v0.6.2** or newer.
 
 ## Extra patrols
 
@@ -117,14 +159,28 @@ At the top of `sorryofficer.luau`:
 | `extra_patrols` | `4` | extra police patrols kept driving around near you; `0` for only the game's own |
 | `pay_tickets` | `true` | the fine is taken from your cash (then your bank); `false` keeps your money |
 | `pull_over_others_every_s` | `90` | police pull over another speeding driver at most this often, in seconds; `0` never |
+| `hit_pedestrians` | `true` | police pull you over for hitting someone on foot |
+| `wrong_side` | `true` | police pull you over for driving on the wrong side of the road |
+| `no_headlights` | `true` | police pull you over for driving at night with your lights off |
+| `crashes` | `true` | police pull you over for crashing into another car |
+| `stolen_cars` | `true` | a stop in a stolen car is a high-risk stop |
+| `wanted_if_stolen` | `3` | the wanted level for driving off or staying in a stolen car |
+| `fines` | see above | the fine for each offence, in dollars (speeding goes by how far over) |
+| `warning_chance` | `0.25` | how often you get a warning instead of a ticket; `0` never |
+| `ticket_texts` | `true` | tickets and warnings also come as a phone text |
+| `speed_sign` | `true` | the speed limit sign next to the map |
+| `speed_sign_size` | `1` | the sign's size (`0.5` to `2`) |
+| `speed_sign_right`, `speed_sign_up` | `0` | move the sign, in hundredths of the screen height |
 
 Change a value and save the file: VISE reloads the script at once.
 
 ## In `vise.log`
 
 Lines start with `sorryofficer: `: what a police car saw, each stop and what
-it was for, where the police car parked, the ticket and what you paid, how the
-stop ended, other drivers pulled over, and the extra patrols coming and going.
+it was for, where the police car parked, the ticket or warning and what you
+paid, how the stop ended, other drivers pulled over, the extra patrols coming
+and going, the speed limit the sign shows, and whether the car you got into is
+marked stolen.
 
 ## License
 
