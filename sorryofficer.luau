@@ -216,6 +216,7 @@ local VEHICLES = 2 -- _GET_ENTITIES_NEAR_POINT: vehicles
 local POLICE_CLASS = 18
 -- A high-risk stop (a stolen car).
 local HR = {
+	want = nil :: any, -- a wanted level just asked for: { me, level, t, tries }, read back after 1.5 s
 	AIM_M = 7.0, -- the officer comes no nearer than this, gun on you
 	OUT_S = 30.0, -- to get out of the car once told
 	WAIT_S = 4.0, -- out of the car this long: the car is taken, the ticket written
@@ -1379,6 +1380,9 @@ local function make_wanted(me: string, why: string, level: number?)
 	local want = level or WANTED
 	if want > 0 and wanted_level(me) < want then
 		call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", me, want)
+		-- read back in a moment and asked once more if it didn't take (live 2026-12-19: a
+		-- stolen car's "didn't get out" left you at 0 stars)
+		HR.want = { me = me, level = want, t = 0, tries = 1 }
 	end
 	log("wanted: " .. why)
 	notice("tip", nil, why, 5)
@@ -1520,7 +1524,7 @@ local function check_red(me: string, mine: string): boolean
 	return ran
 end
 
-local Drive = {} :: { setup: () -> (), forget: () -> (), check: (string, string, number) -> { Offence } }
+local Drive = {} :: { setup: () -> (), forget: () -> (), check: (string, string, number) -> { Offence }, info: () -> string }
 function Drive.setup()
 	-- The other offences (2026-12-19). The game keeps, for the player, the time since you
 	-- last hit someone on foot, hit a car, and drove against the traffic (PLAYER::
@@ -1548,6 +1552,9 @@ function Drive.setup()
 	local dark_for, lights_look = 0, 0
 	local night, lights_state = false, -1
 	local lights_car, lights_told = "", -2 -- your car's light setting, logged when it changes
+	function Drive.info(): string -- for the test hook
+		return string.format("night %s, lights %d, dark %.1f s, wrong side %.1f s", tostring(night), lights_state, dark_for, wrong_for)
+	end
 
 	function Drive.forget()
 		timers, recent_v = {}, {}
@@ -2940,6 +2947,21 @@ local function tick(dt: number)
 			end
 		end
 	end
+	local wq = HR.want
+	if wq ~= nil then
+		wq.t += dt
+		if wq.t >= 1.5 then
+			local now = wanted_level(wq.me)
+			local _, max = call("PLAYER::GET_MAX_WANTED_LEVEL", "->i32")
+			log(string.format("wanted level now %d (asked %d, most allowed %s)", now, wq.level, tostring(max)))
+			if now < wq.level and wq.tries < 2 then
+				call("PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", wq.me, wq.level)
+				wq.t, wq.tries = 0, wq.tries + 1
+			else
+				HR.want = nil
+			end
+		end
+	end
 	local ok_car, mine = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
 	local driving = ok_car and valid(mine) and driver_of(mine) == me
 	local in_car = ok_car and valid(mine)
@@ -3330,7 +3352,7 @@ if type(vise.exports) == "table" and type(vise.exports.provide) == "function" th
 			for _, o in offences do
 				table.insert(whats, o.what)
 			end
-			return { on_duty = on_duty, state = state, t = state_t, cooldown = cooldown, high_risk = HR.on, ordered_out = HR.told,
+			return { drive = if (Drive :: any).info ~= nil then Drive.info() else nil, on_duty = on_duty, state = state, t = state_t, cooldown = cooldown, high_risk = HR.on, ordered_out = HR.told,
 				offences = table.concat(whats, ", "), last = HR.last, taken = HR.taken, ended = HR.ended,
 				cop = if cop ~= nil then (cop :: Cop).car else nil, officer = if cop ~= nil then (cop :: Cop).driver else nil,
 				pending = pending ~= nil, sign = Sign.info(), texts = OPT.texts }
@@ -3339,6 +3361,9 @@ if type(vise.exports) == "table" and type(vise.exports.provide) == "function" th
 			return true
 		elseif cmd == "pay" then
 			PAY = value == true and flag("pay_tickets", true)
+			return true
+		elseif cmd == "wrong" then
+			OPT.wrong = value == true and flag("wrong_side", true) -- the AFK probe's one-way roads
 			return true
 		elseif cmd == "why" then
 			local ok_me, me = call("PLAYER::PLAYER_PED_ID", "->h")
