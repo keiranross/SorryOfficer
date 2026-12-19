@@ -3172,7 +3172,8 @@ end)
 -- For the AFK test driver (test\probe\sorryofficer_drive.luau, not part of the mod):
 -- another script asks vise.exports "sorryofficer.test". ("state"): what a stop is doing;
 -- ("no_cooldown"): the next stop may start at once; ("limit", m/s or nil): the sign shows
--- this limit instead of the road's (nil: the road's again).
+-- this limit instead of the road's (nil: the road's again); ("pay", false): tickets take
+-- no money until ("pay", true) or a reload.
 if type(vise.exports) == "table" and type(vise.exports.provide) == "function" then
 	pcall(vise.exports.provide, "sorryofficer.test", function(cmd: any, value: any): any
 		if cmd == "state" then
@@ -3186,6 +3187,9 @@ if type(vise.exports) == "table" and type(vise.exports.provide) == "function" th
 				pending = pending ~= nil, sign = Sign.info(), texts = OPT.texts }
 		elseif cmd == "no_cooldown" then
 			cooldown = 0
+			return true
+		elseif cmd == "pay" then
+			PAY = value == true and flag("pay_tickets", true)
 			return true
 		elseif cmd == "limit" then
 			Sign.test_limit = if type(value) == "number" then value else nil
