@@ -60,7 +60,9 @@ limit (`wanted_over_mph`) skips the stop: you're wanted straight away.
 
 1. The police car that saw you waits until it's behind you, then lights you up
    and a **PULL OVER** notice comes up.
-2. Stop within 35 seconds. The police car pulls in about 9 m behind your car.
+2. Stop within 45 seconds. The police car pulls in about 9 m behind your car.
+   You can back up toward it; that isn't driving off. If it never gets to you,
+   you're free to go.
 3. The officer gets out, walks to your window and writes a **ticket** listing
    what you did and the fine: $75 to $450 for speeding (by how far over),
    $200 for a red light. The fine is taken from your cash, and from your bank
@@ -68,8 +70,8 @@ limit (`wanted_over_mph`) skips the stop: you're wanted straight away.
 4. The officer gets back in and drives on. Once you have the ticket you may
    drive on too.
 
-Don't stop, get away from the police car, or drive off before you have the
-ticket, and you get the wanted level set by `wanted_if_you_drive_off`. If the
+Don't stop, keep driving fast away from the police car, or drive off before you
+have the ticket, and you get the wanted level set by `wanted_if_you_drive_off`. If the
 game itself makes you wanted during a stop, its own police take over.
 
 Nothing happens while you're already wanted, driving a police car, or on duty
@@ -87,7 +89,8 @@ Key Lento and Ambrosia Lowlines, sheriffs' Bison pickups and Landstalkers, and
 so on. One that falls
 far behind is let go and a new one comes in somewhere near you. One that stands
 still too long is set driving again, then sent away once you can't see it. No
-new patrols are made while you're wanted, on a mission or on duty in viDuty.
+new patrols are made during your traffic stop, while you're wanted, on a
+mission or on duty in viDuty.
 Set `extra_patrols = 0` for only the game's own police.
 
 ## Other drivers
