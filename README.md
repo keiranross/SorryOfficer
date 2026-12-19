@@ -58,7 +58,8 @@ To take it out again, delete `sorryofficer.luau`.
 
 - **Hitting someone on foot** with your car, going 13 mph or more.
 - **Driving on the wrong side of the road** (against the traffic) for 6 seconds
-  in a row. A quick overtake doesn't count.
+  in a row. A quick overtake doesn't count, and neither does turning or going
+  through a junction.
 - **Driving at night with your headlights switched off**, for 8 seconds.
 - **Crashing into another car** at 25 mph or more. A bump at low speed doesn't
   count, and neither does someone driving into you while you wait.
