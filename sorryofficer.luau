@@ -950,6 +950,11 @@ local CIVILIAN_PRESET: { [string]: number } = {
 	[string.upper(BISON)] = 0x11597203,
 	[string.upper(LANDSTALKER)] = 0x0E744229,
 }
+-- Key Lento and Ambrosia have no street officers: their own are boat officers (shorts,
+-- vest, cap), the wrong look on the road. Their desk officers (s_m/f_x_kl/ab_policedispatch_00)
+-- wear the full uniform and drive viDuty's and Help Me!'s units there.
+local KL_OFFICERS = { "0x48FA43A3052A9F80", "0x36CB5213A45139F9" }
+local AB_OFFICERS = { "0xFB38739E1536B27F", "0xE0D227A44387B3E9" }
 local VB_OFFICERS = { "0x0BAF7D0D002F6FFE", "0x104FC936332E200B" } -- Vice Beach's (Vice City's own are on bikes)
 local AGENCIES: { [string]: Agency } = {
 	vcpd = { name = "Vice City", car = LOWLINE, preset = 0xA8CE1EF9, officers = VB_OFFICERS, cars = { { car = BUFFALO, preset = BUFFALO_PRESET, look = VC_LOOK_1 }, { car = MONTAGNE, preset = 0x38332F67, look = VC_LOOK_2 } }, x = -672, y = -386 },
@@ -957,8 +962,8 @@ local AGENCIES: { [string]: Agency } = {
 	vdpd = { name = "Vice-Dale", car = MONTAGNE, preset = 0x38332F67, officers = VB_OFFICERS, x = -2661, y = -1763 },
 	hapd = { name = "Hamlet", car = STANIER, preset = 0x2CA274DE, officers = { "0xEAF0F93068C22048", "0x2B13D818F3E5E50D" }, cars = { { car = STANIER, preset = 0x2CA274DE, look = HA_LOOK_1 } }, x = -2761, y = -3272 },
 	capd = { name = "Capri", car = STANIER, preset = 0xD75192A7, officers = { "0x2E713F3A837DDE71", "0xED75019EC9F6E151" }, cars = { { car = BUFFALO, preset = BUFFALO_PRESET, look = CA_LOOK_1 }, { car = BUFFALO, preset = BUFFALO_PRESET, look = CA_LOOK_2 } }, x = -6982, y = 262 },
-	klpd = { name = "Key Lento", car = MONTAGNE, preset = 0x6FCF6F64, officers = { "0x22E42094ED6623D4", "0x771F3F79D38015C0" }, look = KL_LOOK, cars = { { car = MONTAGNE, preset = 0x6FCF6F64, look = KL_LOOK }, { car = LOWLINE, preset = 0xA8CE1EF9, look = KL_LOOK_2 } }, x = -2601, y = -6309 },
-	abpd = { name = "Ambrosia", car = LOWLINE, preset = 0xA8CE1EF9, officers = { "0xB6CC503E51E60839", "0x5EAA8DB4E0D4C9EB" }, cars = { { car = LOWLINE, preset = 0xA8CE1EF9, look = AB_LOOK_1 }, { car = LOWLINE, preset = 0xA8CE1EF9, look = AB_LOOK_2 } }, x = -2827, y = 3875 },
+	klpd = { name = "Key Lento", car = MONTAGNE, preset = 0x6FCF6F64, officers = KL_OFFICERS, look = KL_LOOK, cars = { { car = MONTAGNE, preset = 0x6FCF6F64, look = KL_LOOK }, { car = LOWLINE, preset = 0xA8CE1EF9, look = KL_LOOK_2 } }, x = -2601, y = -6309 },
+	abpd = { name = "Ambrosia", car = LOWLINE, preset = 0xA8CE1EF9, officers = AB_OFFICERS, cars = { { car = LOWLINE, preset = 0xA8CE1EF9, look = AB_LOOK_1 }, { car = LOWLINE, preset = 0xA8CE1EF9, look = AB_LOOK_2 } }, x = -2827, y = 3875 },
 	pgpd = { name = "Port Gellhorn", car = STANIER, preset = 0xD75192A7, officers = { "0x9A48388B0AD1E29F", "0x420981563ABB7F00" }, cars = { { car = STANIER, preset = 0x2CA274DE, look = PG_LOOK_1 }, { car = BISON, preset = BISON_PRESET, look = PG_LOOK_2 } }, x = -6492, y = 3933 },
 	kcso = { name = "Kelly County", car = STANIER, preset = 0x7F8AE636, officers = { "0x5F3CE8B799B5FDBD", "0x3B070EE77EACCE7E" }, x = -5306, y = -3856 },
 	lcso = { name = "Leonard County", car = MONTAGNE, preset = 0x9C9F68DE, officers = { "0x95B5EA049863CC93", "0xC3710A826B814AD4" }, cars = { { car = BISON, preset = BISON_PRESET, look = LC_LOOK_1 } }, x = -5999, y = 3079 },
