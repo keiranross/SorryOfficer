@@ -1097,11 +1097,24 @@ local function is_police_car(car: string): boolean
 		return true
 	end
 	local ok, law = call("VEHICLE::_IS_LAW_ENFORCEMENT_VEHICLE", "h->b", car)
-	if ok and law == true then
-		return true
+	local tagged = ok and law == true
+	if not tagged then
+		-- Class 18 is the whole EMERGENCY class: ambulances and fire trucks too (a player
+		-- report: ambulances pulled him over). It counts only with a cop at the wheel.
+		local ok_c, class = call("VEHICLE::GET_VEHICLE_CLASS", "h->i32", car)
+		if not (ok_c and class == POLICE_CLASS) then
+			return false
+		end
 	end
-	local ok_c, class = call("VEHICLE::GET_VEHICLE_CLASS", "h->i32", car)
-	return ok_c and class == POLICE_CLASS
+	local ok_d, d = call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", car, -1)
+	if not ok_d or not valid(d) then
+		return tagged -- nobody at the wheel: the car's own police tag decides
+	end
+	local ok_p, cop = call("PED::_IS_PED_A_COP", "h->b", d)
+	if not ok_p then
+		return tagged
+	end
+	return cop == true
 end
 local function driver_of(car: string): string?
 	local ok, d = call("VEHICLE::GET_PED_IN_VEHICLE_SEAT", "h,i32->h", car, -1)
