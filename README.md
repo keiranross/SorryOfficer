@@ -58,8 +58,8 @@ To take it out again, delete `sorryofficer.luau`.
 
 - **Hitting someone on foot** with your car, going 13 mph or more.
 - **Driving on the wrong side of the road** (against the traffic) for 6 seconds
-  in a row. A quick overtake doesn't count, and neither does turning or going
-  through a junction.
+  in a row: left of the centre line of a two-way road. A quick overtake doesn't
+  count, and neither does turning or going through a junction, or a one-way road.
 - **Driving at night with your headlights switched off**, for 8 seconds.
 - **Crashing into another car** at 25 mph or more. A bump at low speed doesn't
   count, and neither does someone driving into you while you wait.
@@ -95,6 +95,9 @@ game itself makes you wanted during a stop, its own police take over.
 
 Nothing happens while you're already wanted, driving a police car, or on duty
 in viDuty.
+
+Once you lose your stars, or the game holds a wanted score against you for a
+minute without giving you any, the police stand down instead of following you.
 
 ## A stolen car
 

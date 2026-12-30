@@ -235,6 +235,10 @@ local HR = {
 	last_car = nil :: string?,
 	last = nil :: any, -- the last ticket or warning, and how the last stop ended (test hook)
 	ended = nil :: string?,
+	-- Police still after you without stars: you had stars, or how long a score without any.
+	had_stars = false,
+	score_for = 0,
+	SCORE_S = 60.0, -- the game gets this long to turn a score into stars itself
 }
 -- Extra patrols (the way viDuty's backup units are made, live since 2026-12-11).
 -- Each patrol is the police of the area its road is in (2026-12-18 user: Hamlet's
@@ -1579,6 +1583,33 @@ local function road_near(x: number, y: number, z: number): (number?, number?, nu
 	return nx, ny, nz, h
 end
 
+-- True when the car is left of the centre line of a two-way road (traffic keeps right).
+-- False on a one-way road, or when the game gives no road here: no ticket without proof.
+local function left_of_centre(car: string): boolean
+	local x, y, z = position(car)
+	local fx, fy = forward(car)
+	if x == nil or fx == nil then
+		return false
+	end
+	local from, to, lanes_a, lanes_b, width = buffer.create(16), buffer.create(16), buffer.create(4), buffer.create(4), buffer.create(4)
+	-- (the two i32 are cells the game skips)
+	local ok, found = call("PATH::GET_CLOSEST_ROAD", "v3,i32,i32,buf,buf,buf,buf,buf->b", x, y, z, 0, 0, from, to, lanes_a, lanes_b, width)
+	if not ok or found ~= true or buffer.readi32(lanes_a, 0) < 1 or buffer.readi32(lanes_b, 0) < 1 then
+		return false
+	end
+	local ax, ay = buffer.readf32(from, 0), buffer.readf32(from, 4)
+	local dx, dy = buffer.readf32(to, 0) - ax, buffer.readf32(to, 4) - ay
+	local len = math.sqrt(dx * dx + dy * dy)
+	if not (len > 1) then
+		return false
+	end
+	if dx * (fx :: number) + dy * (fy :: number) < 0 then
+		dx, dy = -dx, -dy -- the road's line, the way you're going
+	end
+	local right = (((x :: number) - ax) * dy - ((y :: number) - ay) * dx) / len
+	return right < -1 -- a metre over the line, not just on it
+end
+
 function Drive.setup()
 	-- The other offences (2026-12-19). The game keeps, for the player, the time since you
 	-- last hit someone on foot, hit a car, and drove against the traffic (PLAYER::
@@ -1596,9 +1627,11 @@ function Drive.setup()
 	-- The game's against-traffic timer also fires going through a junction (player report
 	-- 2026-12-19: wrong-side tickets at intersections). Time counts only while the car points
 	-- along the nearest road (either way); turning or crossing another road starts it again.
+	-- It also reads 0 in your own lane (2026-12-29 player log: 82 of 86 readings with the
+	-- game's own AI at the wheel), so the car has to be left of the centre line too.
 	local ALONG_DEG = 30 -- the car within this of the road's line: along it
 	local ROAD_LOOK_S = 0.5 -- the road is read this often while the timer fires
-	local road_look, along_road, road_off = 0, true, -1
+	local road_look, along_road, road_off = 0, false, -1
 	-- Headlights: VEHICLE::_GET_HEADLIGHT_STATE reads the car's light setting (handler and
 	-- callee traced: a byte & 7 of the car's lights, 1 for no car). The setter's own code takes
 	-- 0 = the game's automatic lights, 2 = on, 3 = full beam; 1 is the only other: off. Which
@@ -1622,7 +1655,7 @@ function Drive.setup()
 	function Drive.forget()
 		timers, recent_v = {}, {}
 		wrong_for, wrong_gap, dark_for = 0, 0, 0
-		road_look, along_road = 0, true
+		road_look, along_road = 0, false
 	end
 
 	-- A player timer (ms): nil if it can't be read.
@@ -1736,7 +1769,7 @@ function Drive.setup()
 			road_look -= dt
 			if t ~= nil and t >= 0 and t < WRONG_NOW_MS and v >= WRONG_V and road_look <= 0 then
 				road_look = ROAD_LOOK_S
-				along_road = true
+				along_road = false
 				local x, y, z = position(mine)
 				local h = heading(mine)
 				if x ~= nil and h ~= nil then
@@ -1744,11 +1777,11 @@ function Drive.setup()
 					if rh ~= nil then
 						local d = math.abs((h - math.deg(rh)) % 180)
 						road_off = math.min(d, 180 - d)
-						along_road = road_off <= ALONG_DEG
+						along_road = road_off <= ALONG_DEG and left_of_centre(mine)
 					end
 				end
 				if not along_road and wrong_for > 0 then
-					log(string.format("against the traffic %.1f s, then across a road or turning: not the wrong side", wrong_for))
+					log(string.format("against the traffic %.1f s, then on your side, across a road or turning: not the wrong side", wrong_for))
 				end
 			end
 			if t ~= nil and t >= 0 and t < WRONG_NOW_MS and v >= WRONG_V and not along_road then
@@ -1936,6 +1969,22 @@ local function retire(car: string, why: string)
 	retiring[car] = ours[car] :: string
 	ours[car], still[car], nudged[car] = nil, nil, nil
 	log("patrol retired: " .. why)
+end
+-- Your stars are gone but the police keep coming (2026-12 player reports): the game's
+-- leftover wanted incident is cleared, and our patrols that joined in drive around again.
+function HR.stand_down(me: string, why: string)
+	log("police stand down (" .. why .. "): " .. police_near(me))
+	call("PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", me)
+	HR.want = nil -- not asked for again
+	for car, officer in ours do
+		if car ~= other_cop and valid(car) and valid(officer) then
+			if driver_of(car) == officer then
+				release({ car = car, driver = officer })
+			else
+				retire(car, "its officer is on foot")
+			end
+		end
+	end
 end
 local function send_away(me: string, car: string, officer: string?)
 	local x, y, z = position(car)
@@ -3068,6 +3117,17 @@ local function tick(dt: number)
 			else
 				HR.want = nil
 			end
+		end
+	end
+	if on_duty or state ~= "watch" then
+		HR.had_stars, HR.score_for = false, 0
+	elseif wanted_level(me) > 0 then
+		HR.had_stars, HR.score_for = true, 0
+	else
+		HR.score_for = if wanted_score(me) > 0 then HR.score_for + dt else 0
+		if HR.had_stars or HR.score_for >= HR.SCORE_S then
+			HR.stand_down(me, if HR.had_stars then "your stars are gone" else string.format("a wanted score without stars for %.0f s", HR.score_for))
+			HR.had_stars, HR.score_for = false, 0
 		end
 	end
 	local ok_car, mine = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", me, false)
